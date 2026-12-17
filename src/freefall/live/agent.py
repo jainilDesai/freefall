@@ -765,6 +765,11 @@ class LiveAgent:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
+        if m_verb and verb in {"click", "double", "move", "scroll"}:
+            # The model often forgets the @ of a target: click "Play button".
+            rest = line[m_verb.end() :].lstrip()
+            if rest[:1] in {'"', "'"}:
+                line = f"{line[: m_verb.end()]} @{rest}"
         resolved = line
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []

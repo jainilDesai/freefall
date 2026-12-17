@@ -1,8 +1,14 @@
 """Live: find browser tabs the way people name them (phrases from a real session)."""
 
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 import pytest
 
 from freefall.live import match_ax
+from freefall.live.agent import LiveAgent
+from freefall.live.resolve import Found
 
 
 def el(role, title, x, y, w=64, h=40):
@@ -63,3 +69,20 @@ def test_part_of_a_word():
     els = [el("AXButton", "Settings", 0, 0), el("AXButton", "Search", 0, 50)]
     assert found("set", els) == "Settings" and found("searching", els) == "Search"
     assert found("youtube", [el("AXLink", "You have mail", 0, 0)]) is None
+
+
+@pytest.mark.parametrize(
+    "line, resolved",
+    [
+        ('click "Play button"', "click 50 60"),
+        ("click 'Play button'", "click 50 60"),
+        ('scroll "Instagram feed" 0 500', "scroll 50 60 0 500"),
+        ('type "Play button"', 'type "Play button"'),
+    ],
+)
+def test_a_target_without_its_at_sign(line, resolved):
+    agent = LiveAgent.__new__(LiveAgent)
+    agent.refs = {}
+    agent.resolver = SimpleNamespace(find=AsyncMock(return_value=Found(50, 60, "x", "ax", 1.0)))
+    agent.s = SimpleNamespace(ring=SimpleNamespace(newest=lambda: SimpleNamespace(width=1280, height=832)))
+    assert asyncio.run(agent._resolve_line(line)) == (resolved, None)
