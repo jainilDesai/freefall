@@ -46,13 +46,15 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes, pagesLast: true)
         return (name, found.map(\.1))
     }
 
     /// The walk behind `elements` and the element table (`ElementReader`):
     /// each listed element with its AX handle.
-    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int) -> (String?, [(AXNode, AXElementInfo)]) {
+    /// `pagesLast`: web pages after everything around them, so a long page
+    /// cannot push the browser's tabs past the limit.
+    static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int, pagesLast: Bool = false) -> (String?, [(AXNode, AXElementInfo)]) {
         guard let a, let m = mapping else { return (nil, []) }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
@@ -65,14 +67,25 @@ public enum AXSearch {
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
         // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        var stack: [(AXNode, String, String, String?, Bool)] = windows.reversed().map { ($0, "", "", nil, false) }  // popped from the end: the front window first
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
         stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
         var seen = 0
-        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+        var visited = Set<AXUIElement>()
+        var pages: [(AXNode, String, String, String?, Bool)] = []
+        while seen < maxNodes, out.count < limit {
+            if stack.isEmpty { stack = pages.reversed(); pages = [] }
+            guard let (n, ancestor, dialog, inherited, isRoot) = stack.popLast() else { break }
             seen += 1
+            if pagesLast, inherited == nil, !isRoot, n.role == "AXWebArea", !visited.contains(n.element) {
+                visited.insert(n.element)
+                pages.append((n, ancestor, dialog, inherited, true))
+                continue
+            }
+            // Full-screen Chrome lists its tab strip four times over.
+            if !isRoot, !visited.insert(n.element).inserted { continue }
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
