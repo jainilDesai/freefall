@@ -42,6 +42,9 @@ Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    open "Google Chrome"   open "github.com"
+  open starts an app or brings it forward, or opens a website. Always use it to get to an app: never Spotlight, cmd+tab or a click on the menu bar.
+  To type where the cursor already is (a terminal, a chat, an editor), send type "text" at once. You need not see the box, and terminal text has no targets to click.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   Tab titles are often too narrow to read in the video: click @"YouTube tab" anyway, Freefall knows their full titles. @"third tab", @"last tab" and @"third tab from the last" work too. If it is not found, say so; never click another tab instead.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
@@ -73,6 +76,10 @@ ANSWER_QUIET_S = (0.3, 0.8)
 # Words of the utterance before may still arrive this long after it ended:
 # the first when some had come but no final one, the second when none had.
 LATE_WORDS_S = (1.0, 2.0)
+ALREADY_RAN = (
+    "not run again: these exact lines just ran and the user has not spoken since. The video is a moment behind: "
+    "look at the newest frame or use check. If it did not work, do something else or tell the user"
+)
 ALREADY_ANSWERED = "not run again: the user's yes covered one run of these lines; wait until they ask again"
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
@@ -275,8 +282,22 @@ def _scrubbed(value: Any) -> Any:
     return value
 
 
+def spotlight_as_open(lines: tuple[str, ...]) -> tuple[str, ...]:
+    """Spotlight launch (cmd+space, type "X", enter) as `open "X"`. The typed
+    name and Return go to whatever app is in front when Spotlight is slow or
+    the user moves on: that typed "chrome" into a web search and a terminal."""
+    steps = [x.strip() for x in lines if not re.match(r"\s*wait\b", x)]
+    if len(steps) != 3 or not re.fullmatch(r"press (cmd|command)\s*\+\s*space", steps[0], re.I):
+        return lines
+    name = re.fullmatch(r"""type\s+(["'])(.+)\1""", steps[1])
+    if name is None or not re.fullmatch(r"press (enter|return)", steps[2], re.I):
+        return lines
+    return (f"open {name[1]}{name[2]}{name[1]}",)
+
+
 class LiveAgent:
     _batch: tuple[str, ...] = ()  # the act lines running now
+    _last_ran: tuple[str, ...] | None = None  # the last act that worked, until the user speaks again
     _approved_batch: tuple[str, ...] | None = None  # ... and those a spoken yes approved, until the user speaks again
 
     def __init__(
@@ -567,6 +588,7 @@ class LiveAgent:
                 self.user_text = ""
                 self.speech_t = now
                 self._drop_answer()
+                self._last_ran = None
                 self._end_exemptions()
                 if self.duplex:
                     self.heard_stop = False
@@ -833,7 +855,12 @@ class LiveAgent:
                 # A spoken yes makes the model cancel the call it answers, and
                 # it may send the same one again: that would close a second tab.
                 return {"ok": False, "done": done, "error": ALREADY_ANSWERED}
+            if batch == self._last_ran and not all(
+                _VERB.match(x) and _VERB.match(x)[1].lower() == "wait" for x in batch
+            ):
+                return {"ok": False, "done": done, "error": ALREADY_RAN}
             self._batch = batch
+            self._last_ran = None
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -844,7 +871,7 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
-                for line in batch:
+                for line in spotlight_as_open(batch):
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
@@ -862,7 +889,9 @@ class LiveAgent:
                         # The model cancelled this batch while the user answered
                         # its prompt: only the confirmed line was still wanted.
                         return {"ok": False, "done": done, "error": "stopped after the confirmed line"}
-        return {"ok": True, "done": done}
+        self._last_ran = batch
+        front = getattr(self.s, "state", {}).get("frontmost_app")
+        return {"ok": True, "done": done, **({"front_app": front} if front else {})}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
