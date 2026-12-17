@@ -138,4 +138,21 @@ import FreefallCore
             #expect(OverlayPanel.dropsInjected(type, key))
         }
     }
+
+    /// Speaking in Live may be the answer: it must not decline the prompt,
+    /// and the countdown waits until the user stops talking.
+    @MainActor @Test func speakingKeepsThePromptOpen() {
+        let overlay = OverlayController()
+        let s = ClientSession(config: SessionConfig(), overlay: overlay)
+        let b = Box()
+        overlay.model.onConfirm = { id, ok in b.answers.append((id, ok)) }
+        overlay.model.requestConfirm(id: "c1", summary: "press cmd+w", countdown: 3)
+        s.handle(Envelope(type: EventType.liveActivity, ts: 0, data: ["who": "user", "active": true]))
+        #expect(overlay.model.state == .waiting && overlay.model.confirm?.hoverStart != nil && b.answers.isEmpty)
+        s.handle(Envelope(type: EventType.liveActivity, ts: 0, data: ["who": "user", "active": false]))
+        #expect(overlay.model.confirm?.hoverStart == nil && b.answers.isEmpty)
+        // The brain took the spoken yes and moved on: the pill goes away.
+        overlay.model.setLabel("Working")
+        #expect(overlay.model.confirm == nil)
+    }
 }

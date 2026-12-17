@@ -145,9 +145,10 @@ final class AppState: ObservableObject {
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // The mode is fixed per session, so open a new one now. Waiting
+                // for the next request left the app "Not connected", and
+                // Live, which sends none, streaming its open mic to nothing.
+                connect()
             }
         }
     }
@@ -493,7 +494,8 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
+        // 8 s: time to answer a Live prompt by voice. Running out means no.
+        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 8
         countdown = min(10, max(1, storedCountdown))
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? true

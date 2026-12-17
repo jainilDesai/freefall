@@ -132,6 +132,46 @@ _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
 
+# A whole utterance that approves a close or quit prompt. "ok" is left out on
+# purpose: people say it to fill a pause.
+_YES_WORDS = {
+    _norm(w)
+    for w in (
+        "yes", "yeah", "yep", "yup", "yes do it", "yes close it", "yes quit it", "yes go ahead",
+        "do it", "close it", "quit it", "go ahead", "confirm",
+        "haan", "haan ji", "ji haan", "हाँ", "हां", "जी हाँ", "हाँ जी",
+        "હા", "હા જી",
+    )
+}  # fmt: skip
+
+
+# "yes, close this tab", "yes please quit the app"
+_YES_DO = re.compile(
+    r"(?:yes|yeah|yep|yup|sure)(?: please)?(?: (?:do|close|quit) (?:it|this|that)"
+    r"| (?:close|quit) (?:this|that|the) (?:tab|window|app))?"
+)
+
+
+def is_yes(text: str) -> bool:
+    """The whole utterance is a plain yes ("yes but wait" is not)."""
+    s = _norm(clean_transcript(text))
+    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    parts = s.split()
+    return (
+        s in _YES_WORDS
+        or _YES_DO.fullmatch(s) is not None
+        or (len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _YES_WORDS)
+    )
+
+
+def yes_fits(text: str, key: str) -> bool:
+    """What a yes names is what the prompt does: "close this tab" never
+    approves quitting the app (key "q"), nor "quit it" closing a tab ("w").
+    A yes that names neither fits both."""
+    words = set(_norm(clean_transcript(text)).split())
+    return not words & ({"tab", "window"} if key == "q" else {"quit", "app"})
+
+
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()

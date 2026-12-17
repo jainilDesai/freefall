@@ -26,9 +26,10 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
-from ..audio.utterance import is_stop
+from ..audio.utterance import clean_transcript, is_stop, is_yes, yes_fits
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -52,6 +53,8 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
+Closing a tab or window and quitting an app ask the user first; they answer yes or no themselves. Wait for the result, never repeat the call, and say something is done only after its tool returned ok.
+
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
@@ -60,6 +63,16 @@ OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # the client starts playing a little after the audio arrives here.
 PLAYBACK_SLACK_S = 1.0
 NOT_PLAYING = float("-inf")
+# Speech that starts this soon after a confirmation appears was not an answer
+# to it (the app's pill ignores early clicks for as long).
+ANSWER_SETTLE_S = 0.5
+# An answer is judged once the user has stopped and no more text came for this
+# long: the first when the transcript was marked final, else the second.
+ANSWER_QUIET_S = (0.3, 0.8)
+# Words of the utterance before may still arrive this long after it ended:
+# the first when some had come but no final one, the second when none had.
+LATE_WORDS_S = (1.0, 2.0)
+ALREADY_ANSWERED = "not run again: the user's yes covered one run of these lines; wait until they ask again"
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 
@@ -250,7 +263,21 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+def _scrubbed(value: Any) -> Any:
+    """`value` with keys and URL credentials scrubbed from every string in it."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: _scrubbed(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed(v) for v in value]
+    return value
+
+
 class LiveAgent:
+    _batch: tuple[str, ...] = ()  # the act lines running now
+    _approved_batch: tuple[str, ...] | None = None  # ... and those a spoken yes approved, until the user speaks again
+
     def __init__(
         self,
         session,
@@ -285,6 +312,16 @@ class LiveAgent:
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
+        self._trace_failed = False
+        self.speech_t = NOT_PLAYING  # when the user's current utterance started
+        self.speech_clear = True  # nothing but the user can be behind its words (a spoken yes needs that)
+        self.speaking = False
+        self.speech_end_t = NOT_PLAYING
+        self.user_final = True  # the transcript of the last utterance is complete
+        self._answer_task: asyncio.Task | None = None
+        self.echo_until = NOT_PLAYING  # until when the mic may still hear the agent's voice
+        self._kept: set[str] = set()  # calls the model cancelled that still wait for, or got, the user's answer
+        self._voice_ok: set[str] = set()  # the call whose prompt a spoken yes approved, until the user speaks again
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
@@ -326,6 +363,7 @@ class LiveAgent:
 
     async def close(self) -> None:
         self.closed = True
+        self._drop_answer()
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
@@ -454,12 +492,12 @@ class LiveAgent:
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
                 self.repeated_calls += 1
-                self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
+                self._trace({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
                 if ev.call_id in self._answered:
                     await self._reply(ev, self._answered[ev.call_id])
                 return
             if self.heard_stop:
-                self.trace.append({"t": round(s.clock.now(), 3), "refused_after_stop": ev.name})
+                self._trace({"t": round(s.clock.now(), 3), "refused_after_stop": ev.name})
                 await self._reply(ev, {"ok": False, "error": HEARD_STOP})
                 return
             t = asyncio.create_task(self._tool(ev))
@@ -472,6 +510,8 @@ class LiveAgent:
                 if cid:
                     self._cancelled_calls.discard(cid)
                     self._barged.discard(cid)
+                    self._kept.discard(cid)
+                    self._voice_ok.discard(cid)
                     # Cancelled before it answered: still never run again.
                     self._answered.setdefault(cid, {"ok": False, "error": "cancelled"})
                     if self._tool_tasks.get(cid) is task:
@@ -483,14 +523,25 @@ class LiveAgent:
                 cid_str = str(cid)
                 task = self._tool_tasks.get(cid_str)
                 if task is not None and not task.done():
+                    if self._asking(task) or cid_str in self._voice_ok:
+                        # The user's "yes" is itself speech, and speech makes
+                        # the model cancel the call it answers. The answer
+                        # decides, not the cancel.
+                        self._kept.add(cid_str)
+                        continue
                     self._cancelled_calls.add(cid_str)
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
-            self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            self._trace({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
+            self.user_final = ev.final
+            if ev.final:
+                self.speaking = False
+            if not self.speaking:
+                self._answer_soon()
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
@@ -500,25 +551,44 @@ class LiveAgent:
             if self.speak and not self.heard_stop:
                 now = s.clock.now()
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
+                self.echo_until = self.playing_until + PLAYBACK_SLACK_S
+                if self.speaking:
+                    self.speech_clear = False  # the mic may hear this voice too
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
-            self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self._trace({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
+                now = s.clock.now()
+                late = not self.user_final and now < self.speech_end_t + LATE_WORDS_S[0 if self.user_text else 1]
+                self.speech_clear = now >= self.echo_until and not late
+                self.speaking, self.user_final = True, False
                 self.user_text = ""
+                self.speech_t = now
+                self._drop_answer()
+                self._end_exemptions()
                 if self.duplex:
                     self.heard_stop = False
                     await self._barge_in()
+            else:
+                self.speaking = False
+                self.speech_end_t = s.clock.now()
+                if s.confirming is not None:
+                    # The app's countdown waits while the user talks: let it
+                    # run again only once the answer was judged.
+                    self._answer_soon()
+                    return
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             # Discard the partial reply before either turn_complete or the next reply arrives.
             self.agent_text = ""
             self.playing_until = NOT_PLAYING
+            self.echo_until = min(self.echo_until, s.clock.now() + PLAYBACK_SLACK_S)
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
-                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self._trace({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
@@ -534,6 +604,8 @@ class LiveAgent:
         told to drop it (`interrupted`), as the server does on other models."""
         s = self.s
         for cid, task in list(self._tool_tasks.items()):
+            if self._asking(task):
+                continue  # the user may be answering its prompt
             if not task.done():
                 self._barged.add(cid)
                 task.cancel()
@@ -541,8 +613,65 @@ class LiveAgent:
             self.playing_until = NOT_PLAYING
             self.agent_text = ""
             self.metrics.interrupts += 1
-            self.trace.append({"t": round(s.clock.now(), 3), "barge_in": True})
+            self._trace({"t": round(s.clock.now(), 3), "barge_in": True})
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
+
+    def _asking(self, task: asyncio.Task) -> bool:
+        """`task` is the tool call whose confirmation waits for the user."""
+        return self.s.confirming is not None and self.s.acting_owner is task
+
+    def _end_exemptions(self) -> None:
+        """The user speaks again: the yes before covered one prompt only. A
+        call the model already cancelled, and that waits for no answer now,
+        stops here, since that cancel will not come twice."""
+        self._voice_ok.clear()
+        self._approved_batch = None
+        for cid in list(self._kept):
+            task = self._tool_tasks.get(cid)
+            if task is not None and not task.done() and not self._asking(task):
+                self._cancelled_calls.add(cid)
+                task.cancel()
+
+    def _drop_answer(self) -> None:
+        if self._answer_task is not None:
+            self._answer_task.cancel()
+            self._answer_task = None
+
+    def _answer_soon(self) -> None:
+        """Judge the utterance once its transcript has gone quiet."""
+        self._drop_answer()
+        if self.s.confirming is not None:
+            self._answer_task = asyncio.create_task(self._answer_when_quiet())
+
+    async def _answer_when_quiet(self) -> None:
+        await asyncio.sleep(ANSWER_QUIET_S[0 if self.user_final else 1])
+        self._spoken_answer(self.user_text)
+        await self.s.emit("live.activity", who="user", active=False)
+
+    def _spoken_answer(self, text: str) -> None:
+        """A finished utterance while a confirmation waits. A plain yes
+        approves a close or quit prompt, never any other (those need the
+        button). Any other words mean the user moved on: no. An utterance
+        that began before the prompt, or a yes that may be the agent's own
+        voice in the mic, answers nothing."""
+        s = self.s
+        text = re.sub(r"<[^<>]*>", " ", text)  # Gemini writes a cough as <noise>
+        if s.confirming is None or not clean_transcript(text):
+            return
+        key, asked_t, by_voice = s.confirming
+        if self.speech_t < asked_t + ANSWER_SETTLE_S:
+            return
+        yes = is_yes(text)
+        if yes and not (by_voice and self.speech_clear):
+            return
+        yes = yes and yes_fits(text, by_voice)
+        s.confirming = None
+        if yes:
+            self._voice_ok = {cid for cid, task in self._tool_tasks.items() if task is s.acting_owner}
+            if self._voice_ok:
+                self._approved_batch = self._batch
+        self._trace({"t": round(s.clock.now(), 3), "spoken_answer": "yes" if yes else "no"})
+        s.resolve(key, yes)
 
     async def _spoken_stop(self) -> None:
         """The user's whole utterance was a stop word ("stop", "arrête"...):
@@ -552,7 +681,7 @@ class LiveAgent:
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
         self.agent_text = ""
-        self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
+        self._trace({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
         await s.stop()
 
@@ -582,15 +711,25 @@ class LiveAgent:
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
-            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
-        self.trace.append(
+        self._trace(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        if ev.call_id in self._kept:
+            # The model cancelled this call, so it takes no result for it: say
+            # what happened, or it would ask for the same thing again.
+            self._answered[ev.call_id] = result
+            what = json.dumps(result, ensure_ascii=False, default=str)
+            try:
+                await self.backend.send_text(f"[Freefall note] The {ev.name} call ended: {what}"[:500])
+            except Exception as exc:
+                self.metrics.errors.append(f"tool note: {exc}"[:200])
+            return
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
@@ -684,6 +823,11 @@ class LiveAgent:
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
+            if batch == self._approved_batch:
+                # A spoken yes makes the model cancel the call it answers, and
+                # it may send the same one again: that would close a second tab.
+                return {"ok": False, "done": done, "error": ALREADY_ANSWERED}
+            self._batch = batch
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.
@@ -706,6 +850,12 @@ class LiveAgent:
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
+                    if len(done) < len(batch) and any(
+                        self._tool_tasks.get(cid) is asyncio.current_task() for cid in self._kept
+                    ):
+                        # The model cancelled this batch while the user answered
+                        # its prompt: only the confirmed line was still wanted.
+                        return {"ok": False, "done": done, "error": "stopped after the confirmed line"}
         return {"ok": True, "done": done}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
@@ -743,9 +893,14 @@ class LiveAgent:
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:
-        if self.last_act_t is not None:
-            # look at a frame taken after the last action
-            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+        if self.act_lock.locked() or self.last_act_t is not None:
+            # A backend can send act and check together. Wait for the action
+            # to finish without holding the action lock while the screen catches up.
+            def ready(f: Frame) -> bool:
+                return not self.act_lock.locked() and (self.last_act_t is None or f.t > self.last_act_t + 0.15)
+
+            if await self.s.ring.wait_for(ready, timeout=1.2) is None:
+                return {"ok": False, "error": "no fresh screen frame after the action"}
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
@@ -799,6 +954,23 @@ class LiveAgent:
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
 
     # ----------------------------------------------------------------- report
+    def _trace(self, entry: dict[str, Any]) -> None:
+        """Keep a trace entry, and with log_sessions on also write it to the
+        session's JSONL log as it happens: without it, what Live heard, said
+        and did is lost when the session ends (only the bench saved it)."""
+        self.trace.append(entry)
+        telemetry = getattr(self.s, "telemetry", None)
+        if telemetry is None:
+            return
+        try:
+            telemetry.event("live", **_scrubbed(entry))
+        except (OSError, ValueError) as exc:
+            # A full disk or a closed log must never stop Live from hearing
+            # "stop" or answering a tool call. Say it once.
+            if not self._trace_failed:
+                self._trace_failed = True
+                print(f"Could not write the Live trace: {type(exc).__name__}", file=sys.stderr, flush=True)
+
     def summary(self) -> dict[str, Any]:
         m = self.metrics
         mins = max(1e-6, (self.s.clock.now() - m.started_t) / 60)
