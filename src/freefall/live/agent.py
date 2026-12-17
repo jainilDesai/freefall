@@ -53,7 +53,7 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
-Closing a tab or window and quitting an app ask the user first; they answer yes or no themselves. Wait for the result, never repeat the call, and say something is done only after its tool returned ok.
+To close a tab or window call act with press {"ctrl" if sys.platform == "win32" else "cmd"}+w, to quit an app press {"option+f4" if sys.platform == "win32" else "cmd+q"}, at once: Freefall itself asks the user and takes their yes or no, so never ask for a confirmation yourself. Wait for the result and never repeat the call. Say something is done only after its tool returned ok.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
