@@ -29,6 +29,7 @@ from .. import draw
 from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
@@ -250,6 +251,17 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+def _scrubbed(value: Any) -> Any:
+    """`value` with keys and URL credentials scrubbed from every string in it."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {k: _scrubbed(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrubbed(v) for v in value]
+    return value
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -285,6 +297,7 @@ class LiveAgent:
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
+        self._trace_failed = False
         self.metrics = LiveMetrics()
         self.refs: dict[str, Found] = {}
         self.tasks: set[asyncio.Task] = set()
@@ -582,7 +595,7 @@ class LiveAgent:
         except TypeError as exc:
             result = {"ok": False, "error": f"bad arguments: {exc}"[:200]}
         except Exception as exc:
-            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
+            result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
         self.metrics.tool_calls.append(
@@ -810,8 +823,16 @@ class LiveAgent:
         and did is lost when the session ends (only the bench saved it)."""
         self.trace.append(entry)
         telemetry = getattr(self.s, "telemetry", None)
-        if telemetry is not None:
-            telemetry.event("live", **entry)
+        if telemetry is None:
+            return
+        try:
+            telemetry.event("live", **_scrubbed(entry))
+        except (OSError, ValueError) as exc:
+            # A full disk or a closed log must never stop Live from hearing
+            # "stop" or answering a tool call. Say it once.
+            if not self._trace_failed:
+                self._trace_failed = True
+                print(f"Could not write the Live trace: {type(exc).__name__}", file=sys.stderr, flush=True)
 
     def summary(self) -> dict[str, Any]:
         m = self.metrics

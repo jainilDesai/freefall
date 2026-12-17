@@ -552,6 +552,33 @@ def test_live_trace_reaches_the_session_log():
     assert events == [("live", {"t": 1.0, "tool": "act", "args": {"lines": ["press cmd+q"]}, "result": {"ok": False}})]
 
 
+def test_a_spoken_stop_still_stops_when_the_session_log_fails(capsys):
+    session = Session(Config(provider="fake:scripted", decider="fake"))
+    session.telemetry = Mock(event=Mock(side_effect=OSError("disk full")))
+    session.stop = AsyncMock()
+    agent = LiveAgent(session, FakeLiveBackend(), None, None)
+    asyncio.run(agent._spoken_stop())
+    agent._trace({"t": 1.0, "vad": "end"})
+    session.tasks.close()
+    session.stop.assert_awaited_once()
+    assert capsys.readouterr().err.count("Could not write the Live trace") == 1
+
+
+def test_live_trace_scrubs_keys_before_they_reach_the_session_log(monkeypatch):
+    secret = "AIzaSyFakeFakeFake0123456789abcdefghijk"
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    session = Session(Config(provider="fake:scripted", decider="fake"))
+    events = []
+    session.telemetry = Mock(event=lambda kind, **f: events.append(f))
+    agent = LiveAgent(session, FakeLiveBackend(), None, None)
+    # The key crosses the 200-character cut: scrubbing after it would miss the half left over.
+    agent.tool_act = AsyncMock(side_effect=RuntimeError("x" * 170 + " " + secret))
+    asyncio.run(agent._tool(LiveEvent("tool_call", call_id="1", name="act", args={"lines": [f'type "{secret}"']})))
+    session.tasks.close()
+    assert events and secret[:12] not in json.dumps(events)
+    assert secret[:12] not in json.dumps(agent.backend.results)
+
+
 def test_live_trace_without_a_session_log_stays_in_memory():
     session = Session(Config(provider="fake:scripted", decider="fake"))
     agent = LiveAgent(session, FakeLiveBackend(), None, None)
