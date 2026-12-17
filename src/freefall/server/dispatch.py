@@ -177,15 +177,25 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
-        approved = await s.request(
-            key,
-            "confirm.request",
-            60,
-            confirm_id=key,
-            cmd_id=s.cmd_id,
-            summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
-            countdown_s=60,
-        )
+        # In Live a spoken yes approves exactly the close or quit shortcut:
+        # nothing that sends, deletes or pays, and no longer chord (cmd+shift+q
+        # logs out).
+        by_voice = s.live is not None and cmd.verb == "press" and self.keys_down(cmd) in self.close_combos
+        if by_voice:
+            what += ', say "yes"'
+        s.confirming = (key, s.clock.now(), by_voice)
+        try:
+            approved = await s.request(
+                key,
+                "confirm.request",
+                60,
+                confirm_id=key,
+                cmd_id=s.cmd_id,
+                summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
+                countdown_s=60,
+            )
+        finally:
+            s.confirming = None
         await s.label("Working")
         return approved is True
 

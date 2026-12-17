@@ -967,7 +967,13 @@ public final class ClientSession {
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
                 if a.interrupted == true { voice.flush() }
-                if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
+                if a.who == "user", overlay?.model.confirm != nil {
+                    // Speaking may be the answer: leaving the waiting state
+                    // would say no. The brain decides; the countdown waits.
+                    overlay?.model.hoverConfirm(a.active)
+                } else if a.who == "user", a.active, !busy {
+                    overlay?.model.set(state: .listening)
+                }
                 events.liveActivity(a)
             }
         case EventType.clockReport:

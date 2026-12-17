@@ -132,6 +132,27 @@ _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
 
+# A whole utterance that approves a close or quit prompt. "ok" is left out on
+# purpose: people say it to fill a pause.
+_YES_WORDS = {
+    _norm(w)
+    for w in (
+        "yes", "yeah", "yep", "yup", "yes do it", "yes close it", "yes quit it", "yes go ahead",
+        "do it", "close it", "quit it", "go ahead", "confirm",
+        "haan", "haan ji", "ji haan", "हाँ", "हां", "जी हाँ", "हाँ जी",
+        "હા", "હા જી",
+    )
+}  # fmt: skip
+
+
+def is_yes(text: str) -> bool:
+    """The whole utterance is a plain yes ("yes but wait" is not)."""
+    s = _norm(clean_transcript(text))
+    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    parts = s.split()
+    return s in _YES_WORDS or (len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _YES_WORDS)
+
+
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
