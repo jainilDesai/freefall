@@ -235,7 +235,7 @@ struct PopoverView: View {
         HStack(spacing: 8) {
             Circle().fill(state.live ? P.canopy : P.ink3).frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Live").font(T.label).foregroundStyle(P.ink)
+                Text("Live" + (state.companion.live.map { "  " + $0.display } ?? "")).font(T.label).foregroundStyle(P.ink)
                 Text(state.live ? (state.liveDetail ?? "Listening and watching") : "Talk while it watches and acts")
                     .font(T.caption).foregroundStyle(P.ink2).lineLimit(1)
             }

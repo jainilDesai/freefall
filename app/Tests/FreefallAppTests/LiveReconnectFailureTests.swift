@@ -63,3 +63,18 @@ import Testing
     #expect(state.session !== old)
     #expect(!state.live)
 }
+
+/// The Live shortcut turns Live on and off; keys Freefall posts itself may
+/// only turn it off, never open the microphone.
+@MainActor
+@Test func liveShortcutTogglesButPostedKeysNeverOpenTheMicrophone() {
+    let state = onboardingState()
+    state.consent = Disclosure.Consent(accepted: [])  // Live asks first, so this test opens no microphone
+    state.toggleLive(posted: true)
+    #expect(!state.live && !state.wantsLive)
+    state.toggleLive(posted: false)
+    #expect(state.wantsLive)
+    state.live = true
+    state.toggleLive(posted: true)
+    #expect(!state.live && !state.wantsLive)
+}
