@@ -180,3 +180,16 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
     #expect(!ShortcutRules.allowed(Shortcut(keyCode: 53, modifiers: [.control]), others: []))  // Esc
     #expect(!ShortcutRules.allowed(Shortcut("cmd+space")!, others: []))  // Spotlight
 }
+
+@Test func liveShortcutDefaultsToControlCommandLAndKeepsAnExplicitNone() throws {
+    #expect(CompanionSettings().live?.display == "⌃⌘L")
+    #expect(ShortcutRules.allowed(Shortcut.defaultLive, others: [Shortcut.defaultTalk, Shortcut.defaultOpen]))
+    let old = try JSONDecoder().decode(CompanionSettings.self, from: Data(#"{"memoryEnabled":true}"#.utf8))
+    #expect(old.live == Shortcut.defaultLive)
+    var off = CompanionSettings()
+    off.live = nil
+    #expect(try JSONDecoder().decode(CompanionSettings.self, from: JSONEncoder().encode(off)).live == nil)
+    var clash = CompanionSettings()
+    clash.talk = Shortcut.defaultLive
+    #expect(try JSONDecoder().decode(CompanionSettings.self, from: JSONEncoder().encode(clash)).live == nil)
+}

@@ -298,7 +298,8 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open
+                || companion.live != oldValue.live {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }
@@ -1330,6 +1331,12 @@ final class AppState: ObservableObject {
         liveDetail = "Starting"
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
+    }
+
+    /// The Live shortcut. Keys Freefall itself posts never open the microphone.
+    func toggleLive(posted: Bool = InjectedInput.shared.posting) {
+        if !live && posted { return }
+        setLive(!live)
     }
 
     func endLive(notify: Bool) {

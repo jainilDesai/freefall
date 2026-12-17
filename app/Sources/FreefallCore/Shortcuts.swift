@@ -63,6 +63,9 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     /// VoiceOver keys), and none of macOS's own Space shortcuts.
     public static let defaultOpen = Shortcut(keyCode: 49, modifiers: [.shift, .cmd])
 
+    /// Live on or off from any app: ⌃⌘L.
+    public static let defaultLive = Shortcut(keyCode: 37, modifiers: [.control, .cmd])
+
     public var carbonModifiers: UInt32 { modifiers.reduce(0) { $0 | $1.carbon } }
 
     /// From NSEvent.ModifierFlags raw bits (same values as CGEventFlags).

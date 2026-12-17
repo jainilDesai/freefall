@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
+    var liveHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -285,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = nil
         stopHotkey = nil
         openHotkey = nil
+        liveHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -296,6 +298,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             let s = Hotkey(id: 2, keyCode: UInt32(stop.keyCode), modifiers: stop.carbonModifiers,
                            down: { [weak self] in self?.state.stop() }, up: {})
             if s.registered { stopHotkey = s } else { taken.append(stop.display) }
+        }
+        if let live = state.companion.live {
+            let l = Hotkey(id: 4, keyCode: UInt32(live.keyCode), modifiers: live.carbonModifiers,
+                           down: { [weak self] in self?.state.toggleLive() }, up: {})
+            if l.registered { liveHotkey = l } else { taken.append(live.display) }
         }
         // The open shortcut: refused when it is the talk or stop shortcut, or
         // one macOS holds itself; said so in Settings and onboarding.
