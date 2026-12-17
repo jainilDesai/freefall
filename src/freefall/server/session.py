@@ -379,8 +379,8 @@ class Session:
         self.last_scroll = None  # (brain clock, dx, dy) of the last scroll that ran: "again"
         self.request_pointer = None  # {x, y} global points sent with the current request
         self.telemetry = None  # also set by the bench for planner runs
-        # (confirm id, when it was asked, a spoken yes may approve it) while a
-        # confirmation waits; Live reads it to answer by voice.
+        # While a confirmation waits: (confirm id, when it was asked, the key
+        # "w" or "q" a spoken yes may approve, else ""). Live answers by it.
         self.confirming = None
         if getattr(cfg, "log_sessions", False):
             from ..telemetry import Telemetry

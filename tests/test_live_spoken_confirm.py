@@ -143,6 +143,26 @@ def test_yes_approves_close_and_quit(line):
     run(scenario)
 
 
+@pytest.mark.parametrize(
+    "line, text, approved",
+    [
+        ("press cmd+w", "Yes, close this tab.", True),
+        ("press cmd+q", "Yes, close this tab.", False),
+        ("press cmd+q", "Yes, close the window.", False),
+        ("press cmd+q", "Yes, quit the app.", True),
+        ("press cmd+w", "Yes, quit it.", False),
+        ("press cmd+q", "Yes, close it.", True),
+    ],
+)
+def test_a_yes_that_names_something_else_declines(line, text, approved):
+    async def scenario(h):
+        await h.prompt(line)
+        await h.speak(text)
+        assert h.answer is approved
+
+    run(scenario)
+
+
 def test_yes_survives_the_model_cancelling_the_call_it_answers():
     async def scenario(h):
         await h.prompt()
@@ -276,7 +296,7 @@ def test_one_yes_closes_one_tab_when_the_model_sends_the_call_again(resent):
 
         async def live_act(lines):
             h.s.acting_owner = asyncio.current_task()
-            h.s.confirming = ("k", h.t, True)
+            h.s.confirming = ("k", h.t, "w")
             h.s.pending["k"] = asyncio.get_running_loop().create_future()
             yes = await h.s.pending["k"]
             ran.append(yes)

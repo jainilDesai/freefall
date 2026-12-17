@@ -26,7 +26,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
-from ..audio.utterance import clean_transcript, is_stop, is_yes
+from ..audio.utterance import clean_transcript, is_stop, is_yes, yes_fits
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..redact import redact
@@ -664,6 +664,7 @@ class LiveAgent:
         yes = is_yes(text)
         if yes and not (by_voice and self.speech_clear):
             return
+        yes = yes and yes_fits(text, by_voice)
         s.confirming = None
         if yes:
             self._voice_ok = {cid for cid, task in self._tool_tasks.items() if task is s.acting_owner}

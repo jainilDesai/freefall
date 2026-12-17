@@ -180,7 +180,8 @@ class WireGate(SafetyGate):
         # In Live a spoken yes approves exactly the close or quit shortcut:
         # nothing that sends, deletes or pays, and no longer chord (cmd+shift+q
         # logs out).
-        by_voice = s.live is not None and cmd.verb == "press" and self.keys_down(cmd) in self.close_combos
+        keys = self.keys_down(cmd) if s.live is not None and cmd.verb == "press" else set()
+        by_voice = next(iter(keys & {"w", "q"}), "") if keys in self.close_combos else ""
         if by_voice:
             what += ', say "yes"'
         s.confirming = (key, s.clock.now(), by_voice)

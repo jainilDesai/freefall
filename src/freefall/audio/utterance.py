@@ -164,6 +164,14 @@ def is_yes(text: str) -> bool:
     )
 
 
+def yes_fits(text: str, key: str) -> bool:
+    """What a yes names is what the prompt does: "close this tab" never
+    approves quitting the app (key "q"), nor "quit it" closing a tab ("w").
+    A yes that names neither fits both."""
+    words = set(_norm(clean_transcript(text)).split())
+    return not words & ({"tab", "window"} if key == "q" else {"quit", "app"})
+
+
 def is_stop(text: str) -> bool:
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
