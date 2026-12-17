@@ -29,6 +29,7 @@ def test_not_a_yes(text):
 @pytest.fixture(autouse=True)
 def mac_brain(monkeypatch):
     as_brain_host(monkeypatch, "macos")
+    monkeypatch.setattr("freefall.live.agent.ANSWER_QUIET_S", (0, 0))
 
 
 class Harness:
@@ -42,6 +43,7 @@ class Harness:
         self.agent.backend.send_text = AsyncMock()
         self.agent.backend.send_tool_result = AsyncMock()
         self.task = None
+        self.slow = False  # the approved line keeps running
 
     async def prompt(self, line="press cmd+w"):
         """Ask through the real gate, as a running act call."""
@@ -53,7 +55,11 @@ class Harness:
         cmd = parse_line(line)
 
         async def act(lines=()):
-            return {"ok": await gate.ask(cmd, Verdict("confirm", "quits or closes: cmd+w"))}
+            with self.s.live_turn():
+                ok = await gate.ask(cmd, Verdict("confirm", "quits or closes: cmd+w"))
+                if self.slow:
+                    await asyncio.sleep(60)
+                return {"ok": ok}
 
         self.agent.tool_act = act
         await self.agent._on_event(LiveEvent("tool_call", call_id="c1", name="act", args={"lines": [line]}))
@@ -162,5 +168,73 @@ def test_the_agents_own_voice_cannot_approve():
         assert h.answer is None
         await h.speak("Yes.", after=3.0)
         assert h.answer is True
+
+    run(scenario)
+
+
+def test_voice_that_starts_during_the_utterance_cannot_approve():
+    async def scenario(h):
+        h.agent.speak = True
+        await h.prompt()
+        h.t += 1
+        await h.agent._on_event(LiveEvent("activity", active=True))
+        await h.agent._on_event(LiveEvent("audio_out", audio=b"\0" * 4800))
+        await h.agent._on_event(LiveEvent("transcript_in", text="Yes.", final=True))
+        await h.agent._on_event(LiveEvent("activity", active=False))
+        await asyncio.sleep(0.02)
+        assert h.answer is None and h.s.confirming
+
+    run(scenario)
+
+
+def test_late_words_of_the_utterance_before_cannot_approve():
+    async def scenario(h):
+        await h.prompt()
+        h.t += 0.1  # before the prompt settled: not an answer, and its words are late
+        await h.agent._on_event(LiveEvent("activity", active=True))
+        h.t += 0.3
+        await h.agent._on_event(LiveEvent("activity", active=False))
+        await asyncio.sleep(0.02)
+        await h.speak("Yes.", after=0.5)
+        assert h.answer is None and h.s.confirming
+        await h.speak("Yes.", after=3)
+        assert h.answer is True
+
+    run(scenario)
+
+
+def test_a_partial_yes_waits_for_the_rest(monkeypatch):
+    monkeypatch.setattr("freefall.live.agent.ANSWER_QUIET_S", (0.05, 0.05))
+
+    async def scenario(h):
+        await h.prompt()
+        await h.speak("Yes")
+        assert h.answer is None
+        await h.agent._on_event(LiveEvent("transcript_in", text=" but wait", final=False))
+        await asyncio.sleep(0.1)
+        assert h.answer is False
+
+    run(scenario)
+
+
+def test_speaking_again_stops_a_call_the_model_had_cancelled():
+    async def scenario(h):
+        h.slow = True
+        await h.prompt()
+        await h.speak("Yes.", cancel=True)
+        assert h.s.confirming is None and not h.task.done()
+        await h.speak("Stop.")
+        assert h.task.cancelled()
+
+    run(scenario)
+
+
+def test_a_prompt_of_another_job_exempts_no_call():
+    async def scenario(h):
+        await h.prompt()
+        h.s.acting_owner = None  # as when a delegated task asks
+        await h.agent._on_event(LiveEvent("tool_cancel", args={"ids": ["c1"]}))
+        await asyncio.sleep(0.02)
+        assert h.task.cancelled()
 
     run(scenario)

@@ -982,6 +982,7 @@ def test_tool_act_does_not_stop_after_typing_those_words():
         agent.s = s
         agent.refs = {}
         agent.act_lock = asyncio.Lock()
+        agent._kept = set()
         agent.denials = 0
         agent.last_act_t = None
         seen = []
