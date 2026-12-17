@@ -138,9 +138,10 @@ _YES_WORDS = {
     _norm(w)
     for w in (
         "yes", "yeah", "yep", "yup", "yes do it", "yes close it", "yes quit it", "yes go ahead",
-        "do it", "close it", "quit it", "go ahead", "confirm",
+        "do it", "close it", "quit it", "go ahead", "confirm", "i confirm",
         "haan", "haan ji", "ji haan", "हाँ", "हां", "जी हाँ", "हाँ जी",
-        "હા", "હા જી",
+        "haan kar do", "haan karo", "हाँ कर दो", "हाँ करो", "हां कर दो", "हां करो",
+        "હા", "હા જી", "હા કરો", "હા કરી દો",
     )
 }  # fmt: skip
 
@@ -160,7 +161,7 @@ def is_yes(text: str) -> bool:
     return (
         s in _YES_WORDS
         or _YES_DO.fullmatch(s) is not None
-        or (len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _YES_WORDS)
+        or (len(parts) > 1 and set(parts) <= _YES_WORDS)  # "yeah, yeah, yeah. yes, yes"
     )
 
 
@@ -179,4 +180,23 @@ def is_stop(text: str) -> bool:
         return True
     # "stop, stop" / "arrête arrête"
     parts = s.split()
-    return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+    return len(parts) > 1 and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+
+
+_NO = "|".join(_norm(w) for w in ("no", "nahi", "nahin", "नो", "नहीं", "નો", "નહીં", "ના"))
+_WAIT = "|".join(
+    _norm(w)
+    for w in (
+        "wait", "hold on", "ruko", "ruk jao", "rukiye", "रुको", "रुक जाओ", "रुकिए", "वेट",
+        "ઊભો રે", "ઊભા રહો", "રોકો", "વેઇટ", "વેઈટ",
+    )
+)  # fmt: skip
+_HOLD = re.compile(rf"(?:(?:{_NO}) )*(?:{_WAIT})(?: (?:{_NO}|{_WAIT}))*|(?:{_NO})(?: (?:{_NO})){{2,}}")
+
+
+def is_hold(text: str) -> bool:
+    """The whole utterance only says to hold on: "wait, wait", "ruko", "no no
+    no". One or two no's may answer a question, and "stop it" may mean the
+    video: neither is here."""
+    s = _norm(clean_transcript(text))
+    return _HOLD.fullmatch(_TRAIL.sub("", _LEAD.sub("", s)).strip()) is not None

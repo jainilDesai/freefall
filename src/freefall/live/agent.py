@@ -27,7 +27,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
-from ..audio.utterance import clean_transcript, is_stop, is_yes, yes_fits
+from ..audio.utterance import clean_transcript, is_hold, is_stop, is_yes, yes_fits
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..open_links import instant_link
@@ -612,7 +612,7 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             self._trace({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
-            if ev.final and self.duplex and is_stop(ev.text):
+            if ev.final and (is_hold(ev.text) or (self.duplex and is_stop(ev.text))):
                 await self._spoken_stop()
             self.user_final = ev.final
             if ev.final:
@@ -645,8 +645,8 @@ class LiveAgent:
                 self._drop_answer()
                 self._last_ran = None
                 self._end_exemptions()
+                self.heard_stop = False
                 if self.duplex:
-                    self.heard_stop = False
                     await self._barge_in()
             else:
                 self.speaking = False
@@ -752,7 +752,7 @@ class LiveAgent:
         s.resolve(key, yes)
 
     async def _spoken_stop(self) -> None:
-        """The user's whole utterance was a stop word ("stop", "arrête"...):
+        """The user's whole utterance was a stop word ("wait", "no no no"...):
         stop like Esc twice (tools, a delegated job), drop the agent's queued
         voice, and refuse its tool calls until the user speaks again."""
         s = self.s

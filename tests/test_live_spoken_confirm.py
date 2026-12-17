@@ -28,6 +28,11 @@ from freefall.server.session import Session
         "Yes, close this tab.",
         "yes please close it",
         "Sure.",
+        "Yeah, yeah, yeah. Yes, yes.",
+        "I confirm.",
+        "Haan, kar do.",
+        "हां करो",
+        "હા કરી દો",
     ],
 )
 def test_plain_yes(text):
@@ -41,6 +46,8 @@ def test_plain_yes(text):
         "<noise>",
         "Okay.",
         "yes but wait",
+        "yes no yes",
+        "yes yes wait",
         "no",
         "yesterday",
         "don't close it",
