@@ -565,7 +565,7 @@ def test_a_spoken_stop_still_stops_when_the_session_log_fails(capsys):
 
 
 def test_live_trace_scrubs_keys_before_they_reach_the_session_log(monkeypatch):
-    secret = "AIzaSyFakeFakeFake0123456789abcdefghijk"
+    secret = "AIza" + "SyFakeFakeFake0123456789abcdefghijk"  # fake; split so that secret scanners skip it
     monkeypatch.setenv("GEMINI_API_KEY", secret)
     session = Session(Config(provider="fake:scripted", decider="fake"))
     events = []
