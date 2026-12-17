@@ -15,6 +15,7 @@ the screen; its function calls become Freefall line commands.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import re
 import sys
@@ -29,10 +30,11 @@ from .. import draw
 from ..audio.utterance import clean_transcript, is_stop, is_yes, yes_fits
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
+from ..open_links import instant_link
 from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from .resolve import Found, Resolver
+from .resolve import BUTTON_ROLES, Found, Resolver
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
@@ -40,13 +42,15 @@ Act with tools as soon as the request is clear, even mid-sentence; harmless step
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
-    click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
+    click @"target"    double @"target"    move @"target"    scroll 0 600
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
     open "Google Chrome"   open "github.com"
+  scroll 0 600 scrolls the window in front down by 600 pixels, scroll 0 -600 up; use about 600 for "a bit" and 3000 for "a lot". Only for one part of a window (a side list) name it: scroll @"chat list" 0 600.
   open starts an app or brings it forward, or opens a website. Always use it to get to an app: never Spotlight, cmd+tab or a click on the menu bar.
   To type where the cursor already is (a terminal, a chat, an editor), send type "text" at once. You need not see the box, and terminal text has no targets to click.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   Tab titles are often too narrow to read in the video: click @"YouTube tab" anyway, Freefall knows their full titles. @"third tab", @"last tab" and @"third tab from the last" work too. If it is not found, say so; never click another tab instead.
+  To search a website, open its results page: open "https://www.youtube.com/results?search_query=lofi+music". Only the browser's own search goes in its address bar.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -311,6 +315,14 @@ def close_tab_as_shortcut(line: str) -> str:
     if m is None or "tab" not in line.lower():  # a plain "Close" may be a dialog's
         return line
     return "press ctrl+w" if sys.platform == "win32" else "press cmd+w"
+
+
+def domain_as_link(line: str) -> str:
+    """open "youtube.com" as open "https://youtube.com": the client takes a
+    name without a scheme for an app or a folder."""
+    m = re.fullmatch(r"""open\s+(["']?)([^\s"']+)\1""", line.strip())
+    link = instant_link(m[2]) if m else None
+    return f'open "{link}"' if link else line
 
 
 class LiveAgent:
@@ -826,6 +838,19 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
+    async def _scroll_point(self) -> Found | None:
+        """The middle of the window in front, where a scroll moves its content."""
+        with contextlib.suppress(Exception):
+            await self.s.ax_query()  # refreshes ax_windows
+        # Front to back, x y w h. Full-screen Chrome has its tab strip in a
+        # low window of its own, before the page's.
+        frame = self.s.ring.newest()
+        rects = [r for r in self.s.ax_windows if r[3] > 150] + ([(0, 0, frame.width, frame.height)] if frame else [])
+        if not rects:
+            return None
+        x, y, w, h = rects[0]
+        return Found(x + w // 2, y + h // 2, "the window in front", "window", 0.0)
+
     async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
@@ -835,6 +860,12 @@ class LiveAgent:
             rest = line[m_verb.end() :].lstrip()
             if rest[:1] in {'"', "'"}:
                 line = f"{line[: m_verb.end()]} @{rest}"
+            elif verb == "scroll" and re.fullmatch(r"-?\d+ +-?\d+", rest):  # no target: the window in front
+                f = await self._scroll_point()
+                if f is None:
+                    return None, "no window to scroll"
+                self._ref(f)
+                line = f"scroll {f.x} {f.y} {rest}"
         resolved = line
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []
@@ -849,6 +880,9 @@ class LiveAgent:
                     f = await self.resolver.find(desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
+                    if verb == "scroll" and f.role in BUTTON_ROLES - {"AXLink"}:
+                        # "terminal" matched the "New Tab (Terminal)" button: nothing scrolls there.
+                        f = await self._scroll_point() or f
                     self._ref(f)
                 else:
                     f = self.refs.get(m.group(3))
@@ -889,7 +923,7 @@ class LiveAgent:
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         # The checked batch, unchanged across awaits.
-        batch = tuple(close_tab_as_shortcut(x) for x in spotlight_as_open(tuple(lines)))
+        batch = tuple(domain_as_link(close_tab_as_shortcut(x)) for x in spotlight_as_open(tuple(lines)))
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:

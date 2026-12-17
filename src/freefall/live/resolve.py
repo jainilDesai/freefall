@@ -160,6 +160,10 @@ def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) ->
             s *= 0.4  # "ChatGPT tab" is not any control that says ChatGPT ("New Tab" may be meant)
         else:
             s *= 0.5
+    if role in TAB_ROLES and not roles:
+        s *= 0.8  # "YouTube logo" is in the page; a tab is asked for as a tab
+    elif roles and roles & TEXT_ROLES and {"address", "search"} <= cw and "address" not in target_words:
+        s = min(s, 1.0) * 0.9  # "search field" is the page's own, else the browser's address bar
     if role == "AXStaticText":
         s *= 0.8
     elif role not in INTERACTIVE:
