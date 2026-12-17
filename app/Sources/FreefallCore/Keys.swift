@@ -20,10 +20,16 @@ public enum Keys {
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100,
         "f9": 101, "f10": 109, "f11": 103, "f12": 111,
         "volumeup": 72, "volumedown": 73, "mute": 74,
+        // media keys: no virtual key code, so numbers past the last one (127)
+        "playpause": 272, "nexttrack": 273, "previoustrack": 274,
         // modifiers
         "cmd": 55, "shift": 56, "option": 58, "control": 59, "fn": 63,
         "rightcmd": 54, "rightshift": 60, "rightoption": 61, "rightcontrol": 62,
     ]
+
+    /// Media keys -> NX_KEYTYPE_* (IOKit ev_keymap.h): macOS hands them to
+    /// whatever is playing, in front or not.
+    public static let media: [String: Int] = ["playpause": 16, "nexttrack": 17, "previoustrack": 18]
 
     public static let aliases: [String: String] = [
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd", "⌘": "cmd",

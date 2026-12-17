@@ -186,7 +186,8 @@ public final class Executor {
     static func refusedChord(_ keys: [String], appOnly: Bool) -> String? {
         let set = chordKeys(keys)
         if sessionChords.contains(set) { return sessionChordRefused }
-        return appOnly && appOnlyChords.contains(set) ? appOnlyChordRefused : nil
+        // A media key goes to whatever plays, not to the shared app.
+        return appOnly && (appOnlyChords.contains(set) || keys.contains { Keys.media[$0] != nil }) ? appOnlyChordRefused : nil
     }
     static func isSessionChord(_ keys: [String]) -> Bool { sessionChords.contains(chordKeys(keys)) }
     /// Keys go only to the shared app: Private Drive and Background.

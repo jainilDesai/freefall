@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import AVFoundation
 import CoreGraphics
@@ -196,13 +197,26 @@ import Testing
         }
     }
 
+    /// NX_SYSDEFINED (14), subtype 8, the key and its state in data1: what
+    /// the keyboard's own play key sends.
+    @Test func aMediaKeyIsTheKeyboardsOwnEvent() throws {
+        for (down, state) in [(true, 0xa), (false, 0xb)] {
+            let cg = try #require(CGEventPoster.mediaEvent(16, down: down))
+            let ev = try #require(NSEvent(cgEvent: cg))
+            #expect(ev.type == .systemDefined && ev.subtype.rawValue == 8)
+            #expect(ev.data1 == 16 << 16 | state << 8)
+        }
+        #expect(Set(Keys.media.keys).isSubset(of: Keys.codes.keys))
+    }
+
     /// Where keys go only to the shared app, system shortcuts are refused
     /// too, without relying on a live check that posting to a process keeps
     /// them from the system. Whole-screen Drive still sends them.
     @Test(arguments: ["press cmd+space", "press cmd+option+space", "press cmd+tab", "press cmd+shift+tab",
                       "press cmd+shift+3", "press cmd+shift+4", "press cmd+shift+5", "press cmd+ctrl+shift+3",
                       "press ctrl+shift+cmd+5", "press cmd+option+d", "press cmd+f5", "press option+cmd+f5",
-                      "press ctrl+f2", "press ctrl+f3", "press ctrl+f8", "press fn+ctrl+f2", "press rightcmd+space"])
+                      "press ctrl+f2", "press ctrl+f3", "press ctrl+f8", "press fn+ctrl+f2", "press rightcmd+space",
+                      "press playpause"])
     func systemShortcutsStayOutOfTheSharedApp(text: String) {
         for mode in [InputMode.drive, .background] {
             let (e, poster) = executor(mode)

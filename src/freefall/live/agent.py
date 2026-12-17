@@ -63,7 +63,7 @@ Tools:
 
 To close a tab or window call act with press {"ctrl" if sys.platform == "win32" else "cmd"}+w, to quit an app press {"option+f4" if sys.platform == "win32" else "cmd+q"}, at once, never the tab's small close button: Freefall itself asks the user and takes their yes or no, so never ask for a confirmation yourself. Wait for the result and never repeat the call. The shortcut closes the tab in front, so to close another one click @"its title tab" first, in the same act call. Say something is done only after its tool returned ok.
 
-To pause or resume a YouTube video (not YouTube Music): in one act call click @"YouTube tab", then press k, once. k switches between the two, so never send it again to make sure; a tab find labels "Audio playing" is playing.
+To pause, stop or resume music or a video: act press playpause, once. press nexttrack and press previoustrack change the song. They reach whatever is playing (YouTube, YouTube Music, Spotify, Apple Music) from any app, so do not go to its tab or look for its buttons. playpause switches between the two, so never send it again to make sure. For the name of the song in a browser, find "Audio playing tab": its label has the title. To play a song that is not open, open its search: open "https://music.youtube.com/search?q=lofi+beats".
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
