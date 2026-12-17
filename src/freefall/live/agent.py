@@ -72,6 +72,7 @@ ANSWER_QUIET_S = (0.3, 0.8)
 # Words of the utterance before may still arrive this long after it ended:
 # the first when some had come but no final one, the second when none had.
 LATE_WORDS_S = (1.0, 2.0)
+ALREADY_ANSWERED = "not run again: the user's yes covered one run of these lines; wait until they ask again"
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 
@@ -274,6 +275,9 @@ def _scrubbed(value: Any) -> Any:
 
 
 class LiveAgent:
+    _batch: tuple[str, ...] = ()  # the act lines running now
+    _approved_batch: tuple[str, ...] | None = None  # ... and those a spoken yes approved, until the user speaks again
+
     def __init__(
         self,
         session,
@@ -621,6 +625,7 @@ class LiveAgent:
         call the model already cancelled, and that waits for no answer now,
         stops here, since that cancel will not come twice."""
         self._voice_ok.clear()
+        self._approved_batch = None
         for cid in list(self._kept):
             task = self._tool_tasks.get(cid)
             if task is not None and not task.done() and not self._asking(task):
@@ -662,6 +667,8 @@ class LiveAgent:
         s.confirming = None
         if yes:
             self._voice_ok = {cid for cid, task in self._tool_tasks.items() if task is s.acting_owner}
+            if self._voice_ok:
+                self._approved_batch = self._batch
         self._trace({"t": round(s.clock.now(), 3), "spoken_answer": "yes" if yes else "no"})
         s.resolve(key, yes)
 
@@ -815,6 +822,11 @@ class LiveAgent:
         async with self.act_lock:
             if self.denials != denials:
                 return {"ok": False, "done": done, "error": QUEUED_AFTER_DENY}
+            if batch == self._approved_batch:
+                # A spoken yes makes the model cancel the call it answers, and
+                # it may send the same one again: that would close a second tab.
+                return {"ok": False, "done": done, "error": ALREADY_ANSWERED}
+            self._batch = batch
             # One turn for the whole batch: a typed request, an instant
             # command or a delegated task cannot start between two lines
             # (while the next target is looked up) and act in the middle.

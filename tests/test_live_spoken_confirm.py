@@ -14,13 +14,40 @@ from freefall.live.fake import FakeLiveBackend
 from freefall.server.session import Session
 
 
-@pytest.mark.parametrize("text", ["Yes.", "yeah", "Yes, please!", "okay yes", "yes yes", "Close it.", "हाँ", "haan ji"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Yes.",
+        "yeah",
+        "Yes, please!",
+        "okay yes",
+        "yes yes",
+        "Close it.",
+        "हाँ",
+        "haan ji",
+        "Yes, close this tab.",
+        "yes please close it",
+        "Sure.",
+    ],
+)
 def test_plain_yes(text):
     assert is_yes(text)
 
 
 @pytest.mark.parametrize(
-    "text", ["", "<noise>", "Okay.", "yes but wait", "no", "yesterday", "don't close it", "open a tab"]
+    "text",
+    [
+        "",
+        "<noise>",
+        "Okay.",
+        "yes but wait",
+        "no",
+        "yesterday",
+        "don't close it",
+        "open a tab",
+        "yes close every tab",
+        "yes close the tab and quit",
+    ],
 )
 def test_not_a_yes(text):
     assert not is_yes(text)
@@ -236,5 +263,56 @@ def test_a_prompt_of_another_job_exempts_no_call():
         await h.agent._on_event(LiveEvent("tool_cancel", args={"ids": ["c1"]}))
         await asyncio.sleep(0.02)
         assert h.task.cancelled()
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("resent", ["before the answer", "after the close"])
+def test_one_yes_closes_one_tab_when_the_model_sends_the_call_again(resent):
+    async def scenario(h):
+        from contextlib import nullcontext
+
+        ran = []
+
+        async def live_act(lines):
+            h.s.acting_owner = asyncio.current_task()
+            h.s.confirming = ("k", h.t, True)
+            h.s.pending["k"] = asyncio.get_running_loop().create_future()
+            yes = await h.s.pending["k"]
+            ran.append(yes)
+            return [f"{lines[0]} (ok)"]
+
+        h.s.live_act, h.s.live_turn = live_act, lambda: nullcontext(True)
+        h.agent._resolve_line = AsyncMock(side_effect=lambda line: (line, None))
+
+        async def call(cid):
+            await h.agent._on_event(LiveEvent("tool_call", call_id=cid, name="act", args={"lines": ["press cmd+w"]}))
+            await asyncio.sleep(0.02)
+
+        async def yes(cid):
+            h.t += 3
+            await h.agent._on_event(LiveEvent("activity", active=True))
+            await h.agent._on_event(LiveEvent("tool_cancel", args={"ids": [cid]}))
+            if resent == "before the answer" and cid == "c1":
+                await call("c2")
+            h.t += 0.5
+            await h.agent._on_event(LiveEvent("transcript_in", text="Yes.", final=True))
+            await h.agent._on_event(LiveEvent("activity", active=False))
+            await asyncio.sleep(0.02)
+
+        await call("c1")
+        h.task = h.agent._tool_tasks["c1"]
+        await yes("c1")
+        if resent == "after the close":
+            await call("c2")
+        assert ran == [True] and h.s.confirming is None
+        # The user asks again: a new prompt, and a new yes closes the next one.
+        h.t += 3
+        await h.agent._on_event(LiveEvent("activity", active=True))
+        await h.agent._on_event(LiveEvent("activity", active=False))
+        await call("c3")
+        assert h.s.confirming
+        await yes("c3")
+        assert ran == [True, True]
 
     run(scenario)

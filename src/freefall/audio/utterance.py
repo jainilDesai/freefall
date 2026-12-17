@@ -145,12 +145,23 @@ _YES_WORDS = {
 }  # fmt: skip
 
 
+# "yes, close this tab", "yes please quit the app"
+_YES_DO = re.compile(
+    r"(?:yes|yeah|yep|yup|sure)(?: please)?(?: (?:do|close|quit) (?:it|this|that)"
+    r"| (?:close|quit) (?:this|that|the) (?:tab|window|app))?"
+)
+
+
 def is_yes(text: str) -> bool:
     """The whole utterance is a plain yes ("yes but wait" is not)."""
     s = _norm(clean_transcript(text))
     s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
     parts = s.split()
-    return s in _YES_WORDS or (len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _YES_WORDS)
+    return (
+        s in _YES_WORDS
+        or _YES_DO.fullmatch(s) is not None
+        or (len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _YES_WORDS)
+    )
 
 
 def is_stop(text: str) -> bool:
