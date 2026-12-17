@@ -381,7 +381,32 @@ class LiveAgent:
             asyncio.create_task(self._events()),
             asyncio.create_task(self._frames()),
             asyncio.create_task(self._audio()),
+            asyncio.create_task(self._turn_off_when_idle()),
         ]
+
+    async def _turn_off_when_idle(self) -> None:
+        """End a forgotten session. Talking does not count as use: in a room
+        somebody always talks. Running work and a waiting question do."""
+        limit = getattr(self.s.cfg, "live_idle_off_s", 0)
+        if not limit or limit <= 0:
+            return
+        s = self.s
+        used_t = s.clock.now()
+        while True:
+            await asyncio.sleep(min(5.0, limit / 4))
+            now = s.clock.now()
+            if self.tasks or s.confirming is not None or (s.job is not None and not s.job.done()):
+                used_t = now
+            if now - max(used_t, self.last_tool_t) < limit:
+                continue
+            if s.live is self:
+                self._trace({"t": round(now, 3), "idle_off": True})
+                minutes = max(1, round(limit / 60))
+                await s.live_stop()
+                await s.emit(
+                    "say", text=f"Live is off: nothing to do for {minutes} min. Turn it on again when you need it."
+                )
+            return
 
     async def close(self) -> None:
         self.closed = True
