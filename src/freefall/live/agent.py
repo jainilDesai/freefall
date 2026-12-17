@@ -43,6 +43,7 @@ Tools:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  Tab titles are often too narrow to read in the video: click @"YouTube tab" anyway, Freefall knows their full titles. @"third tab", @"last tab" and @"third tab from the last" work too. If it is not found, say so; never click another tab instead.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -764,6 +765,11 @@ class LiveAgent:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
+        if m_verb and verb in {"click", "double", "move", "scroll"}:
+            # The model often forgets the @ of a target: click "Play button".
+            rest = line[m_verb.end() :].lstrip()
+            if rest[:1] in {'"', "'"}:
+                line = f"{line[: m_verb.end()]} @{rest}"
         resolved = line
         if verb in REF_VERBS and REF.search(resolved):
             parts: list[str] = []

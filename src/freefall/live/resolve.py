@@ -132,18 +132,34 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+TAB_ROLES = ROLE_WORDS["tab"]
+
+
+def _same_word(want: str, have: str) -> bool:
+    """`have` is `want`, a longer form of it ("set" in "settings"), or most of
+    it ("search" for "searching"; never "you" for "youtube")."""
+    if want == have:
+        return True
+    if len(want) > 2 and have.startswith(want):
+        return True
+    return len(have) > 3 and want.startswith(have) and len(have) >= 0.6 * len(want)
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
     cw = set(words(candidate_text(c)))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(
-            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
-        )
+        hit = sum(1 for w in target_words if any(_same_word(w, x) for x in cw))
         s = hit / len(target_words)
     role = c.get("role", "")
     if roles:
-        s = s + 0.3 if role in roles else s * 0.5
+        if role in roles:
+            s += 0.3
+        elif roles == TAB_ROLES and "tab" not in cw:
+            s *= 0.4  # "ChatGPT tab" is not any control that says ChatGPT ("New Tab" may be meant)
+        else:
+            s *= 0.5
     if role == "AXStaticText":
         s *= 0.8
     elif role not in INTERACTIVE:
@@ -157,6 +173,11 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     """Best AX candidate for a description, with ordinals ("second result")."""
     toks = words(target)
     ordinal = next((ORDINALS[t] for t in toks if t in ORDINALS), None)
+    if "from" in toks:  # "third tab from the last", "second from the left"
+        end = toks[toks.index("from") + 1 :]
+        if ordinal is not None and ordinal > 0 and {"last", "end", "right"} & set(end):
+            ordinal = -ordinal
+        toks = toks[: toks.index("from")] + [t for t in end if t not in {"last", "end", "right", "left", "start"}]
     roles: set[str] | None = None
     for t in toks:
         if t in ROLE_WORDS:
@@ -182,13 +203,18 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     for _, c in group:
         counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
+    if roles == TAB_ROLES:
+        # One tab strip: the front window's, which the client lists first (a
+        # page's own radio buttons have the same role).
+        strip = next((c.get("y", 0) for _, c in scored if c.get("role", "") in roles), 0)
+        group = [(s, c) for s, c in group if abs(c.get("y", 0) - strip) <= 8]
     group = sorted(
         (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
     )
     if not group:
         return None
-    i = len(group) - 1 if ordinal == -1 else ordinal - 1
-    if i >= len(group):
+    i = len(group) + ordinal if ordinal < 0 else ordinal - 1
+    if not 0 <= i < len(group):
         return None
     return group[i], best
 
