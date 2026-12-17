@@ -2,7 +2,8 @@ import Foundation
 import FreefallCore
 
 /// Exact names published by the application, including those for locales
-/// other than the current user's. No substring or frontmost-app fallback.
+/// other than the current user's, then whole words of one app's file name
+/// ("chrome" for Google Chrome). No frontmost-app fallback.
 enum ApplicationNames {
     /// How a name matched a bundle. `identity`: its filename, bundle
     /// identifier, or a name in its own Info.plist. `localized`: only a
@@ -34,6 +35,14 @@ enum ApplicationNames {
         return nil
     }
 
+    /// Every word of the query is a whole word of the name. Two such apps
+    /// ("Chrome" with Chrome Canary installed too) resolve to nothing.
+    static func hasWords(of query: String, in name: String) -> Bool {
+        let split: (String) -> [String] = { $0.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+        let want = split(query)
+        return !want.isEmpty && Set(want).isSubset(of: split(name))
+    }
+
     static func matches(_ query: String, url: URL) -> Bool { match(query, url: url) != nil }
 
     /// Fallback when the ordinary filename and running-app lookups miss.
@@ -46,18 +55,18 @@ enum ApplicationNames {
         let fm = FileManager.default
         let query = name.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty, !query.contains("/"), !query.hasPrefix("~") else { return nil }
-        var identity: [URL] = [], localized: [URL] = []
+        var identity: [URL] = [], localized: [URL] = [], partial: [URL] = []
         for dir in directories {
             let urls = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)) ?? []
             for url in urls where url.pathExtension.lowercased() == "app" {
                 switch match(query, url: url) {
                 case .identity?: identity.append(url)
                 case .localized?: localized.append(url)
-                case nil: break
+                case nil: if hasWords(of: query, in: url.deletingPathExtension().lastPathComponent) { partial.append(url) }
                 }
             }
         }
-        let hits = identity.isEmpty ? localized : identity
+        let hits = !identity.isEmpty ? identity : !localized.isEmpty ? localized : partial
         guard hits.count == 1, let url = hits.first else { return nil }
         return .app(path: url.path)
     }

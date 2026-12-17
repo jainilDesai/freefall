@@ -91,3 +91,23 @@ extension CaptureStartTests {
         #expect(!restricted.shouldSwitchDisplay(to: 2))
     }
 }
+
+@Test func anAppIsFoundByAWholeWordOfItsName() throws {
+    #expect(ApplicationNames.hasWords(of: "chrome", in: "Google Chrome"))
+    #expect(ApplicationNames.hasWords(of: "studio code", in: "Visual Studio Code"))
+    #expect(!ApplicationNames.hasWords(of: "chrom", in: "Google Chrome"))
+    #expect(!ApplicationNames.hasWords(of: "", in: "Google Chrome"))
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    func add(_ n: String) throws {
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent(n + ".app"), withIntermediateDirectories: true)
+    }
+    try add("Google Chrome")
+    func found(_ q: String) -> String? {
+        guard case .app(let path)? = ApplicationNames.installed(q, directories: [dir.path]) else { return nil }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+    #expect(found("chrome") == "Google Chrome.app")
+    try add("Google Chrome Canary")
+    #expect(found("chrome") == nil && found("google chrome") == "Google Chrome.app")
+}
