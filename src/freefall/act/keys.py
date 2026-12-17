@@ -91,6 +91,10 @@ KEY_CODES: dict[str, int] = {
     "volumeup": 72,
     "volumedown": 73,
     "mute": 74,
+    # media keys: no virtual key code, so numbers past the last one (127)
+    "playpause": 272,
+    "nexttrack": 273,
+    "previoustrack": 274,
     # modifiers
     "cmd": 55,
     "shift": 56,

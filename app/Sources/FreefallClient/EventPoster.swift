@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -71,6 +72,14 @@ public final class CGEventPoster: EventPoster {
         return fallback
     }
 
+    /// A media key as the keyboard sends it: a system-defined event, subtype 8.
+    static func mediaEvent(_ type: Int, down: Bool) -> CGEvent? {
+        let state = down ? 0xa : 0xb
+        return NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(state << 8)),
+                                  timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+                                  data1: type << 16 | state << 8, data2: -1)?.cgEvent
+    }
+
     func tag(_ ev: CGEvent, flags: UInt64) {
         ev.setIntegerValueField(.eventSourceUserData, value: Freefall.eventTag)
         ev.flags = CGEventFlags(rawValue: flags)
@@ -128,6 +137,12 @@ public final class CGEventPoster: EventPoster {
             deliver(ev, target)
             lastPoint[target] = point
         case .keyDown, .keyUp:
+            if let key = e.key, let type = Keys.media[key] {
+                guard let ev = Self.mediaEvent(type, down: e.kind == .keyDown) else { throw PostError.createFailed(e.kind.rawValue) }
+                ev.setIntegerValueField(.eventSourceUserData, value: Freefall.eventTag)
+                deliver(ev, .system)
+                return
+            }
             // Character keys follow the user's layout (AZERTY code 0 is "q").
             guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
                 let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
