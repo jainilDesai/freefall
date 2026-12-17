@@ -57,7 +57,9 @@ Tools:
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
-To close a tab or window call act with press {"ctrl" if sys.platform == "win32" else "cmd"}+w, to quit an app press {"option+f4" if sys.platform == "win32" else "cmd+q"}, at once: Freefall itself asks the user and takes their yes or no, so never ask for a confirmation yourself. Wait for the result and never repeat the call. Say something is done only after its tool returned ok.
+To close a tab or window call act with press {"ctrl" if sys.platform == "win32" else "cmd"}+w, to quit an app press {"option+f4" if sys.platform == "win32" else "cmd+q"}, at once, never the tab's small close button: Freefall itself asks the user and takes their yes or no, so never ask for a confirmation yourself. Wait for the result and never repeat the call. The shortcut closes the tab in front, so to close another one click @"its title tab" first, in the same act call. Say something is done only after its tool returned ok.
+
+To pause or resume a YouTube video (not YouTube Music): in one act call click @"YouTube tab", then press k, once. k switches between the two, so never send it again to make sure; a tab find labels "Audio playing" is playing.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -293,6 +295,22 @@ def spotlight_as_open(lines: tuple[str, ...]) -> tuple[str, ...]:
     if name is None or not re.fullmatch(r"press (enter|return)", steps[2], re.I):
         return lines
     return (f"open {name[1]}{name[2]}{name[1]}",)
+
+
+_CLOSE_TAB = re.compile(
+    r"""click\s+@?(["'])(the )?((this |current |active )?tab )?close( (the |this )?(current |active )?tab)?"""
+    r"""( button| icon| x)?\1""",
+    re.I,
+)
+
+
+def close_tab_as_shortcut(line: str) -> str:
+    """A click on an unnamed "Close tab" as the close shortcut. Every tab has
+    that button, so the click could close any of them, and without asking."""
+    m = _CLOSE_TAB.fullmatch(line.strip())
+    if m is None or "tab" not in line.lower():  # a plain "Close" may be a dialog's
+        return line
+    return "press ctrl+w" if sys.platform == "win32" else "press cmd+w"
 
 
 class LiveAgent:
@@ -870,7 +888,8 @@ class LiveAgent:
         # model retry the whole batch and repeat the part that already ran.
         if len(lines) > ACT_LINE_LIMIT:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
-        batch = tuple(lines)  # the checked batch, unchanged across awaits
+        # The checked batch, unchanged across awaits.
+        batch = tuple(close_tab_as_shortcut(x) for x in spotlight_as_open(tuple(lines)))
         done: list[str] = []
         denials = self.denials
         async with self.act_lock:
@@ -896,7 +915,7 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
-                for line in spotlight_as_open(batch):
+                for line in batch:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
