@@ -539,6 +539,27 @@ def test_live_agent_end_to_end_with_fake_backend():
     assert seen and any(t.get("vad") == "end" for t in trace)
 
 
+def test_live_trace_reaches_the_session_log():
+    """With log_sessions on, every Live trace entry (tool calls and their
+    results included) is written to the session log as it happens."""
+    session = Session(Config(provider="fake:scripted", decider="fake"))
+    events = []
+    session.telemetry = Mock(event=lambda kind, **f: events.append((kind, f)))
+    agent = LiveAgent(session, FakeLiveBackend(), None, None)
+    agent._trace({"t": 1.0, "tool": "act", "args": {"lines": ["press cmd+q"]}, "result": {"ok": False}})
+    session.tasks.close()
+    assert agent.trace == [events[0][1]]
+    assert events == [("live", {"t": 1.0, "tool": "act", "args": {"lines": ["press cmd+q"]}, "result": {"ok": False}})]
+
+
+def test_live_trace_without_a_session_log_stays_in_memory():
+    session = Session(Config(provider="fake:scripted", decider="fake"))
+    agent = LiveAgent(session, FakeLiveBackend(), None, None)
+    agent._trace({"t": 1.0, "vad": "end"})
+    session.tasks.close()
+    assert session.telemetry is None and agent.trace == [{"t": 1.0, "vad": "end"}]
+
+
 @pytest.fixture
 def check_agent():
     from freefall.decide import Answer
