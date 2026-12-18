@@ -69,6 +69,8 @@ To close a tab or window call act with press {"ctrl" if sys.platform == "win32" 
 
 To pause, stop or resume music or a video: act press playpause, once. press nexttrack and press previoustrack change the song. They reach whatever is playing (YouTube, YouTube Music, Spotify, Apple Music) from any app, so do not go to its tab or look for its buttons. playpause switches between the two, so never send it again to make sure. For the volume: press volumeup or press volumedown, each one step of about 6%, so put it 3 times in one act call, or 6 for "a lot"; press mute turns the sound off and on. Never open settings or drag a slider for it. For the name of the song in a browser, find "Audio playing tab": its label has the title. To play a song that is not open, open its search: open "https://music.youtube.com/search?q=lofi+beats".
 
+An act result names the app and window in front right after it (front_app, front_window) and whether that changed (window_changed). Trust it over the video, which is a moment behind. If the wrong app or page is in front, say so or fix it, never that it worked; a web page may still be loading its title, and scrolling, typing, music and volume change no window.
+
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
 ACT_LINE_LIMIT = 12
@@ -94,6 +96,11 @@ ALREADY_RAN = (
 ALREADY_ANSWERED = "not run again: the user's yes covered one run of these lines; wait until they ask again"
 BARGED_IN = "stopped: the user started talking over you"
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
+
+# An act line that can put another window or tab in front, and how long its
+# result waits for that. A scroll or typed text changes no title: no wait.
+SWITCHES_WINDOW = re.compile(r"\s*(open\b|press\s+(cmd|command|ctrl|control|option|alt)\s*\+)", re.I)
+WINDOW_WAIT_S = 0.6
 
 TOOLS = [
     ToolSpec(
@@ -811,7 +818,10 @@ class LiveAgent:
             "windows": self.tool_windows,
         }.get(ev.name)
         try:
+            before = await self._front_window() if ev.name == "act" else None
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
+            if before is not None:
+                result = {**result, **await self._window_after(before, ev.args.get("lines"))}
         except asyncio.CancelledError:
             if self.closed or ev.call_id in self._cancelled_calls:
                 self._cancelled_calls.discard(ev.call_id)
@@ -845,6 +855,30 @@ class LiveAgent:
                 self.metrics.errors.append(f"tool note: {exc}"[:200])
             return
         await self._reply(ev, result)
+
+    async def _front_window(self) -> dict[str, str] | None:
+        """The real window in front. Never in Private mode, which shares one
+        app only, nor when apps are hidden from capture, nor without a client."""
+        s = self.s
+        hides_apps = getattr(getattr(s, "cfg", None), "exclude_bundle_ids", None)
+        if getattr(s, "target_app", None) or getattr(s, "local", True) or hides_apps:
+            return None
+        with contextlib.suppress(Exception):
+            return await asyncio.to_thread(open_windows.front_window)
+        return None
+
+    async def _window_after(self, before: dict[str, str], lines: Any) -> dict[str, Any]:
+        """What an act left in front, as text: the video is up to a second
+        behind, and "ok" only means that the keys were sent."""
+        lines = lines.splitlines() if isinstance(lines, str) else lines or ()
+        wait = any(SWITCHES_WINDOW.match(x) for x in lines if isinstance(x, str))
+        until = time.monotonic() + (WINDOW_WAIT_S if wait else 0)
+        while (now := await self._front_window()) == before and time.monotonic() < until:
+            await asyncio.sleep(0.1)
+        if now is None:
+            return {}
+        # front_app comes from the client's last report, from before the act.
+        return {"front_app": now["app"], "front_window": now["title"], "window_changed": now != before}
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if self.closed:
