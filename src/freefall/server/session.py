@@ -1667,6 +1667,11 @@ class Session:
         try:
             cancelled = []
             tools = []
+            # The request this stop is for, by its run: the task and the job running
+            # it. Another stop can overlap this one (the app's Esc and an MCP or Live
+            # stop): the first to finish lets the next request start, which this stop
+            # never cancelled and must not close, even when it re-activates this task.
+            run = (self.current, self.job)
             self.drop_audio()
             self.audio_overflow = False
             if self.live is not None:
@@ -1688,7 +1693,7 @@ class Session:
                 # hold that send for tens of seconds: stop waits for it only briefly.
                 waits.append(asyncio.wait(tools, timeout=LIVE_TOOL_STOP_WAIT_S))
             await asyncio.gather(*waits)
-            if self.current:
+            if self.current and (self.current, self.job) == run:
                 self.stopped.add(self.current)
                 self.tasks.done(self.current)
                 self.current = None
@@ -1697,7 +1702,8 @@ class Session:
             # cancelled while waiting.
             self.stopping = False
         if notify:
-            await self.label("Paused")
+            if self.current is None or (self.current, self.job) == run:  # not over a newer request's labels
+                await self.label("Paused")
             await self.publish_tasks()
 
     async def close(self):
