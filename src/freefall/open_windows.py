@@ -83,6 +83,11 @@ def list_windows() -> dict[str, Any]:
 
     options = Quartz.kCGWindowListOptionAll | Quartz.kCGWindowListExcludeDesktopElements
     raw = Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID) or []
+    # Only the on-screen list is front to back: the full one named Chrome as in
+    # front while System Settings was.
+    shown = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+    front_first = Quartz.CGWindowListCopyWindowInfo(shown, Quartz.kCGNullWindowID) or []
+    raw = [*front_first, *(w for w in raw if not w.get("kCGWindowIsOnscreen"))]
     _, ids, count = Quartz.CGGetActiveDisplayList(16, None, None)
     displays: list[Display] = []
     for d in (ids or [])[:count]:

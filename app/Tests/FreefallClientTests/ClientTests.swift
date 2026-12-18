@@ -216,7 +216,7 @@ import Testing
                       "press cmd+shift+3", "press cmd+shift+4", "press cmd+shift+5", "press cmd+ctrl+shift+3",
                       "press ctrl+shift+cmd+5", "press cmd+option+d", "press cmd+f5", "press option+cmd+f5",
                       "press ctrl+f2", "press ctrl+f3", "press ctrl+f8", "press fn+ctrl+f2", "press rightcmd+space",
-                      "press playpause"])
+                      "press playpause", "press volumeup"])
     func systemShortcutsStayOutOfTheSharedApp(text: String) {
         for mode in [InputMode.drive, .background] {
             let (e, poster) = executor(mode)
@@ -391,6 +391,26 @@ import Testing
         #expect(!ex.execute(.press(keys: ["cmd", "a"]), mapping: nil).ok)
         #expect(poster.sent.map(\.kind) == [.keyDown, .keyUp])
         #expect(ex.held.isEmpty)
+    }
+
+    /// System Settings ignored posted cmd+q keys while the outcome said ok.
+    @Test func quitAsksTheFrontAppAndReportsWhetherItClosed() {
+        let poster = RecordingPoster()
+        let ex = Executor(mode: .drive, poster: poster)
+        var asked = [pid_t](), running = false
+        ex.frontmostPID = { 4242 }
+        ex.requestQuit = { asked.append($0); return true }
+        ex.isRunning = { _ in running }
+        ex.quitWait = 0
+        #expect(ex.execute(.press(keys: ["cmd", "q"]), mapping: nil).ok)
+        running = true  // an unsaved-changes dialog, say
+        #expect(ex.execute(.press(keys: ["cmd", "q"]), mapping: nil).error == Executor.stillOpen)
+        #expect(asked == [4242, 4242] && poster.log.isEmpty)
+        #expect(ex.execute(.press(keys: ["cmd", "w"]), mapping: nil).ok)
+        #expect(asked.count == 2 && !poster.log.isEmpty)  // other shortcuts are still keys
+        poster.clear()
+        ex.requestQuit = { _ in nil }  // Finder: the keys, as before
+        #expect(ex.execute(.press(keys: ["cmd", "q"]), mapping: nil).ok && !poster.log.isEmpty)
     }
 
     /// New defaults: Background (acting), the whole screen, confirmations on.

@@ -81,3 +81,25 @@ def test_shared_screen_returns_the_list(monkeypatch):
     monkeypatch.setattr(open_windows, "list_windows", lambda: {"ok": True, "frontmost": "Rex", "windows": []})
     agent = LiveAgent(SimpleNamespace(target_app=None), FakeLiveBackend(), None, None)
     assert asyncio.run(agent.tool_windows())["frontmost"] == "Rex"
+
+
+def test_the_front_app_comes_from_the_on_screen_order(monkeypatch):
+    """The full list is not front to back: it named Chrome while System Settings was in front."""
+    chrome, settings, notes = win("Chrome", "a"), win("System Settings", "Sound"), win("Notes", "b", on=False)
+    quartz = SimpleNamespace(
+        kCGWindowListOptionAll=0,
+        kCGWindowListOptionOnScreenOnly=1,
+        kCGWindowListExcludeDesktopElements=16,
+        kCGNullWindowID=0,
+        CGWindowListCopyWindowInfo=lambda o, _: [settings, chrome] if o & 1 else [chrome, notes, settings],
+        CGGetActiveDisplayList=lambda *_: (0, [], 0),
+    )
+    monkeypatch.setitem(sys.modules, "Quartz", quartz)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    out = open_windows.list_windows()
+    assert out["frontmost"] == "System Settings"
+    assert [r["app"] for r in out["windows"]] == ["System Settings", "Chrome", "Notes"]
+
+
+def test_live_is_told_to_use_the_volume_keys():
+    assert "press volumeup" in LIVE_PROMPT and "press mute" in LIVE_PROMPT
