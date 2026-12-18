@@ -102,6 +102,21 @@ HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 SWITCHES_WINDOW = re.compile(r"\s*(open\b|press\s+(cmd|command|ctrl|control|option|alt)\s*\+)", re.I)
 WINDOW_WAIT_S = 0.6
 
+# How long a reply that claims an action may wait for its tool call: the model
+# often says "opening it" just before it sends one.
+CLAIM_GRACE_S = 1.0
+CLAIM_QUESTION = (
+    "The user spoke to a voice assistant that controls their computer, and it replied without running any action. "
+    "Answer yes only if both are true: the user's words ask for a new action on the computer, and the reply says "
+    "that this action was done or is being done. Answer no for a question, small talk, talk about an earlier "
+    "action, or a reply that asks something back, refuses or says it failed."
+)
+CLAIM_NOTE = (
+    "[Freefall note] No action ran since the user's last words, so nothing was done. If they asked for an action, "
+    "call act for it now. If you cannot, tell them it was not done."
+)
+CLAIM_SHOWN = "Nothing was done: Live said it did that, but ran no action. Please ask again."
+
 TOOLS = [
     ToolSpec(
         "act",
@@ -404,6 +419,12 @@ class LiveAgent:
         self.speech_end_t = NOT_PLAYING
         self.user_final = True  # the transcript of the last utterance is complete
         self._answer_task: asyncio.Task | None = None
+        self._claim_task: asyncio.Task | None = None
+        self._claim_noted = False  # the model was told once about this utterance
+        # A tool that does something was called since the user last spoke, or
+        # they pressed stop. Denied, failed and cut-off calls count too: the
+        # model is never told to try those again.
+        self._tried = False
         self.echo_until = NOT_PLAYING  # until when the mic may still hear the agent's voice
         self._kept: set[str] = set()  # calls the model cancelled that still wait for, or got, the user's answer
         self._voice_ok: set[str] = set()  # the call whose prompt a spoken yes approved, until the user speaks again
@@ -474,6 +495,7 @@ class LiveAgent:
     async def close(self) -> None:
         self.closed = True
         self._drop_answer()
+        self._drop_claim()
         tools = self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
@@ -495,6 +517,8 @@ class LiveAgent:
         until they have let go of the session. The calling task is left
         alone: `task stop` is itself a tool and has to finish Session.stop
         and send its reply."""
+        self._drop_claim()
+        self._tried = True  # stopped: never ask the model to act again for these words
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
@@ -684,6 +708,8 @@ class LiveAgent:
                 self.user_text = ""
                 self.speech_t = now
                 self._drop_answer()
+                self._drop_claim()
+                self._claim_noted = self._tried = False
                 self._last_ran = None
                 self._end_exemptions()
                 self.heard_stop = False
@@ -709,11 +735,54 @@ class LiveAgent:
             if self.agent_text.strip():
                 self._trace({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
+                self._check_claim(self.agent_text)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+
+    def _drop_claim(self) -> None:
+        if self._claim_task is not None:
+            self._claim_task.cancel()
+            self._claim_task = None
+
+    def _did_something(self) -> bool:
+        return self._tried or any(not t.done() for t in self.tasks)
+
+    def _check_claim(self, reply: str) -> None:
+        """Gemini sometimes says "the volume is up now" and sent no action at all."""
+        self._drop_claim()
+        # shortcut: the offline decider cannot judge this, so nothing is caught
+        # without a hosted one; add a local check if people run Live that way.
+        if self.heard_stop or self.decider is None or getattr(self.decider, "name", "") == "local":
+            return
+        if clean_transcript(self.user_text) and not self._did_something():
+            self._claim_task = asyncio.create_task(self._judge_claim(self.user_text, reply))
+
+    async def _judge_claim(self, asked: str, reply: str) -> None:
+        try:
+            await asyncio.sleep(CLAIM_GRACE_S)
+            if self._did_something():
+                return
+            q = Question(name="claim", kind="predicate", instructions=CLAIM_QUESTION)
+            async with asyncio.timeout(8):
+                answers = await self.decider.decide([q], text=f"User: {asked[-400:]}\nReply: {reply[-400:]}")
+            self.metrics.decisions += 1
+            p = answers[0].probability if answers else None
+            if p is None or p < 0.7 or self._did_something() or self.heard_stop:
+                return
+            # The model gets one chance to act; after that, or when it takes
+            # no text (duplex), the user is told.
+            tell_model = not self._claim_noted and getattr(self.backend, "text_turns", True)
+            self._claim_noted = True
+            self._trace({"t": round(self.s.clock.now(), 3), "unbacked_claim": "model" if tell_model else "user"})
+            if tell_model:
+                await self.backend.send_text(CLAIM_NOTE)
+            else:
+                await self.s.emit("say", text=CLAIM_SHOWN)
+        except Exception as exc:
+            self.metrics.errors.append(f"claim check: {type(exc).__name__}"[:200])
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -808,6 +877,8 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
+        acts = ev.name in {"act", "task", "draw", "say"}
+        self._tried = self._tried or acts
         handler = {
             "act": self.tool_act,
             "find": self.tool_find,
@@ -838,6 +909,7 @@ class LiveAgent:
             result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
+        self._tried = self._tried or acts  # a spoken yes cleared it while this call waited
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
