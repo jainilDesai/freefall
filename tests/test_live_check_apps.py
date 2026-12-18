@@ -47,3 +47,22 @@ def test_open_not_found_lists_the_apps(monkeypatch):
 
     out = asyncio.run(run())
     assert not out["ok"] and out["error"].endswith("Apps on this Mac: Google Chrome, cmux")
+
+
+def test_open_not_found_lists_no_apps_in_private_mode(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(live_agent, "app_names", lambda: ["cmux"])
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="fake"))
+        s.target_app = "Google Chrome"
+        s.emit = AsyncMock()
+        s.live_act = AsyncMock(return_value=['open "Simox" (error: open_not_found)'])
+        s.live_turn = lambda: nullcontext(True)
+        out = await LiveAgent(s, FakeLiveBackend(), None, None).tool_act(['open "Simox"'])
+        s.tasks.close()
+        return out
+
+    assert "Apps on this Mac" not in asyncio.run(run())["error"]
