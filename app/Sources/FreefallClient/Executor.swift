@@ -145,6 +145,35 @@ public final class Executor {
     /// The process instance is still the one running under its pid.
     public var targetAlive: (ProcessIdentity) -> Bool = { ProcessIdentity.stillBound($0, current: ProcessIdentity.of($0.pid)) }
 
+    /// Asks an app to quit, as its Quit menu item does (it may still ask to
+    /// save); nil = not an app to quit this way. Not set with a test poster.
+    var requestQuit: ((pid_t) -> Bool?)?
+    /// How long an app gets to quit before the outcome says it is still open.
+    var quitWait: Double = 3
+    var isRunning: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0).map { !$0.isTerminated } ?? false }
+    static let stillOpen = "still_open: the app was asked to quit but is still open; it may be asking about unsaved work"
+
+    static func quit(_ pid: pid_t) -> Bool? {
+        // Finder never quits on cmd+q, and quitting it takes the desktop away.
+        guard pid != ProcessInfo.processInfo.processIdentifier, let app = NSRunningApplication(processIdentifier: pid),
+              app.bundleIdentifier != "com.apple.finder" else { return nil }
+        return app.terminate()
+    }
+
+    /// Drive mode's cmd+q as a quit request: System Settings ignores the
+    /// posted keys, and they were reported as ok. nil = post the keys.
+    func quitInstead(_ cmd: Command, pid: pid_t?, cursor: CGPoint?) -> ExecOutcome? {
+        guard case .press(let keys) = cmd, Self.chordKeys(keys) == ["cmd", "q"], held.keys.isEmpty,
+              let pid, requestQuit?(pid) == true else { return nil }
+        let t = clock.now()
+        let deadline = Date().addingTimeInterval(quitWait)
+        while isRunning(pid) {
+            if !(Date() < deadline) { return ExecOutcome(ok: false, error: Self.stillOpen, via: "quit", postedAt: t, cursor: cursor) }
+            usleep(50_000)
+        }
+        return ExecOutcome(ok: true, via: "quit", postedAt: t, cursor: cursor)
+    }
+
     func keyTarget() -> ProcessIdentity? {
         if let bound = boundTarget() { return bound }
         return targetApp.flatMap { Apps.find($0)?.processIdentifier }.flatMap { ProcessIdentity.of($0) }
@@ -214,6 +243,7 @@ public final class Executor {
         // Dry-run and Guide never get a poster that can reach the OS.
         self.poster = poster ?? (mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster())
         self.clock = clock
+        requestQuit = poster == nil ? Self.quit : nil
     }
 
     public var inputBackend: String {
@@ -347,6 +377,7 @@ public final class Executor {
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
             }
+            if let out = quitInstead(cmd, pid: keysTo == nil ? frontmostPID() : keyPID, cursor: cursor) { return out }
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)

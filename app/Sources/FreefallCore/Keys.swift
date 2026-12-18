@@ -28,8 +28,11 @@ public enum Keys {
     ]
 
     /// Media keys -> NX_KEYTYPE_* (IOKit ev_keymap.h): macOS hands them to
-    /// whatever is playing, in front or not.
-    public static let media: [String: Int] = ["playpause": 16, "nexttrack": 17, "previoustrack": 18]
+    /// whatever is playing, in front or not. Volume too: posted as virtual
+    /// key codes (72-74) macOS ignores them.
+    public static let media: [String: Int] = [
+        "playpause": 16, "nexttrack": 17, "previoustrack": 18, "volumeup": 0, "volumedown": 1, "mute": 7,
+    ]
 
     public static let aliases: [String: String] = [
         "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd", "⌘": "cmd",
