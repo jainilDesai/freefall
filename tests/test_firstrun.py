@@ -103,6 +103,16 @@ def test_serve_falls_back_to_local_decider(monkeypatch):
     assert any("OPENROUTER_API_KEY" in n for n in serve_notes(cfg))
 
 
+def test_serve_checks_with_gemini_when_live_uses_gemini(monkeypatch):
+    _clear_keys(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
+    cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna")
+    assert "gemini-decision" in serve_notes(cfg)[0] and cfg.decider == "gemini-decision"
+    cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna", live_provider="openai-realtime:x")
+    serve_notes(cfg)
+    assert cfg.decider == "local"  # never a company Live does not already use
+
+
 @pytest.mark.parametrize("env", ["OPENAI_API_KEY", "TEST_OPENAI_KEY", None])
 def test_openai_responses_key(monkeypatch, env):
     _clear_keys(monkeypatch)

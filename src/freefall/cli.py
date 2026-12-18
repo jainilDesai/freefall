@@ -1700,8 +1700,14 @@ def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = list(cfg.kept_local)  # public #1220, applied by load_config
     if not _vendor_has_key(cfg, cfg.decider):
-        notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
-        cfg.decider = "local"
+        if _key_vendor(cfg.live_provider) == "gemini" and _vendor_has_key(cfg, "gemini-decision"):
+            # Live already sends the screen to Google: check it there too, not
+            # with the offline checker that cannot see the screen.
+            notes.append(f"safety checker {cfg.decider} has no key, using gemini-decision (your Gemini key)")
+            cfg.decider = "gemini-decision"
+        else:
+            notes.append(f"safety checker {cfg.decider} has no key, using the offline 'local' checker")
+            cfg.decider = "local"
     if (
         not _vendor_has_key(cfg, cfg.stt)
         and _key_vendor(cfg.provider) == "deepseek"
