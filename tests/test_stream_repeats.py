@@ -154,6 +154,7 @@ def test_a_live_tool_call_delivered_again_runs_once():
     agent.repeated_calls = 0
     agent.trace = []
     agent.heard_stop, agent._barged = False, set()
+    agent.closed, agent._kept = False, set()
 
     class S:
         class clock:
