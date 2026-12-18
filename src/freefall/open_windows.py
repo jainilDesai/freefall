@@ -96,3 +96,15 @@ def list_windows() -> dict[str, Any]:
     rows = describe([dict(w) for w in raw], displays)
     front = next((r["app"] for r in rows if r["state"] == "visible"), None)
     return {"ok": True, "frontmost": front, "windows": rows}
+
+
+def front_window() -> dict[str, str] | None:
+    """App and title of the window in front, or None when it cannot be read."""
+    if sys.platform != "darwin":
+        return None
+    import Quartz
+
+    shown = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+    raw = Quartz.CGWindowListCopyWindowInfo(shown, Quartz.kCGNullWindowID) or []
+    row = next(iter(describe([dict(w) for w in raw], [])), None)
+    return {"app": row["app"], "title": row["title"]} if row else None

@@ -3,12 +3,16 @@
 import asyncio
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from freefall import open_windows
+from freefall.config import Config
 from freefall.live.agent import LIVE_PROMPT, TOOLS, LiveAgent
+from freefall.live.base import LiveEvent
 from freefall.live.fake import FakeLiveBackend
+from freefall.server.session import Session
 
 DISPLAY = [(0.0, 0.0, 2000.0, 1000.0)]
 
@@ -103,3 +107,57 @@ def test_the_front_app_comes_from_the_on_screen_order(monkeypatch):
 
 def test_live_is_told_to_use_the_volume_keys():
     assert "press volumeup" in LIVE_PROMPT and "press mute" in LIVE_PROMPT
+
+
+def run_act(monkeypatch, fronts, lines, status="{} (ok)", **session):
+    """One act call against scripted front windows: the result, and how often they were read."""
+    reads = []
+
+    def front():
+        reads.append(1)
+        return fronts[min(len(reads), len(fronts)) - 1]
+
+    monkeypatch.setattr(open_windows, "front_window", front)
+
+    async def run():
+        s = Session(Config(provider="fake:scripted", decider="fake"))
+        s.local = False
+        for k, v in session.items():
+            setattr(s, k, v)
+        s.live_act = AsyncMock(side_effect=lambda ls: [status.format(ls[0])])
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        await agent._tool(LiveEvent("tool_call", call_id="1", name="act", args={"lines": lines}))
+        s.tasks.close()
+        return agent.backend.results[0][1]
+
+    return asyncio.run(run()), len(reads)
+
+
+MUSIC, VIDEO = {"app": "Chrome", "title": "YouTube Music"}, {"app": "Chrome", "title": "YouTube"}
+
+
+def test_an_act_result_names_the_window_left_in_front(monkeypatch):
+    result, _ = run_act(monkeypatch, [MUSIC, MUSIC, VIDEO], ["press cmd+w"])
+    assert result["ok"] and result["front_app"] == "Chrome"
+    assert result["front_window"] == "YouTube" and result["window_changed"] is True
+
+
+def test_an_act_that_changed_no_window_says_so(monkeypatch):
+    monkeypatch.setattr("freefall.live.agent.WINDOW_WAIT_S", 0.15)
+    result, reads = run_act(monkeypatch, [MUSIC], ["press cmd+w"])
+    assert result["window_changed"] is False and reads > 2
+
+
+def test_a_failed_act_also_names_the_window(monkeypatch):
+    result, _ = run_act(monkeypatch, [MUSIC], ["press enter"], status="{} (error: no)")
+    assert result["ok"] is False and result["front_window"] == "YouTube Music"
+
+
+def test_volume_and_typing_do_not_wait_for_a_window(monkeypatch):
+    _, reads = run_act(monkeypatch, [MUSIC], ["press volumeup", 'type "open x"'])
+    assert reads == 2
+
+
+def test_private_mode_never_reads_the_front_window(monkeypatch):
+    result, reads = run_act(monkeypatch, [MUSIC], ["press enter"], target_app="com.example.app")
+    assert reads == 0 and "front_window" not in result
