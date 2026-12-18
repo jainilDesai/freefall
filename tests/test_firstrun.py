@@ -107,7 +107,15 @@ def test_serve_checks_with_gemini_when_live_uses_gemini(monkeypatch):
     _clear_keys(monkeypatch)
     monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
     cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna")
+    serve_notes(cfg)
+    assert cfg.decider == "local"  # a key in the shell alone is not a choice
+    monkeypatch.setenv("FREEFALL_APP_KEYS", "GEMINI_API_KEY")
+    cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna")
     assert "gemini-decision" in serve_notes(cfg)[0] and cfg.decider == "gemini-decision"
+    cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna")
+    cfg.kept_local = ["planner runs on this computer"]
+    serve_notes(cfg)
+    assert cfg.decider == "local"  # keep-local policy wins
     cfg = Config(provider="fake:demo", decider="openai:gpt-6-luna", live_provider="openai-realtime:x")
     serve_notes(cfg)
     assert cfg.decider == "local"  # never a company Live does not already use
