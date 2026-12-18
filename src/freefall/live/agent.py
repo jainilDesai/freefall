@@ -22,6 +22,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageChops
@@ -47,6 +48,7 @@ Tools:
     open "Google Chrome"   open "github.com"
   scroll 0 600 scrolls the window in front down by 600 pixels, scroll 0 -600 up; use about 600 for "a bit" and 3000 for "a lot". Only for one part of a window (a side list) name it: scroll @"chat list" 0 600.
   open starts an app or brings it forward, or opens a website. Always use it to get to an app: never Spotlight, cmd+tab or a click on the menu bar.
+  Menu bar icons (Bluetooth, Wi-Fi, sound, battery, Control Center) cannot be clicked: for Bluetooth or Wi-Fi, open "System Settings", click @"Bluetooth" in its sidebar, then click its switch.
   To type where the cursor already is (a terminal, a chat, an editor), send type "text" at once. You need not see the box, and terminal text has no targets to click.
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   Tab titles are often too narrow to read in the video: click @"YouTube tab" anyway, Freefall knows their full titles. @"third tab", @"last tab" and @"third tab from the last" work too. If it is not found, say so; never click another tab instead.
@@ -250,6 +252,22 @@ def act_denied(status: str) -> bool:
     if text.startswith("denied"):
         return True
     return (_trailing_group(text) or "").startswith("denied")
+
+
+def app_names() -> list[str]:
+    """Apps installed on this Mac (the brain runs on the same Mac as the app)."""
+    if sys.platform != "darwin":
+        return []
+    names: set[str] = set()
+    for d in (
+        "/Applications",
+        "/System/Applications",
+        "/System/Applications/Utilities",
+        str(Path.home() / "Applications"),
+    ):
+        with contextlib.suppress(OSError):
+            names.update(p.stem for p in Path(d).glob("*.app"))
+    return sorted(names, key=str.lower)[:300]
 
 
 def act_failed(status: str) -> bool:
@@ -960,6 +978,9 @@ class LiveAgent:
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
+                        if "open_not_found" in status and (names := app_names()):
+                            # Speech spells app names by ear ("Seamox" for cmux): let the model pick.
+                            status += ". Apps on this Mac: " + ", ".join(names)
                         return {"ok": False, "done": done, "error": status}
                     if len(done) < len(batch) and any(
                         self._tool_tasks.get(cid) is asyncio.current_task() for cid in self._kept
@@ -1017,6 +1038,9 @@ class LiveAgent:
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}
+        if getattr(self.decider, "name", "") == "local":
+            # The offline checker cannot see the screen: it answered "yes" to everything.
+            return {"ok": False, "error": "no screen checker is set up: look at the newest video frame yourself"}
         q = Question(name="check", kind="predicate", instructions=question or "Is the task done?")
         async with asyncio.timeout(8):
             answers = await self.decider.decide([q], images=[frame])
