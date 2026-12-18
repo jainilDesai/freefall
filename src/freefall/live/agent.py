@@ -998,7 +998,7 @@ class LiveAgent:
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
-                        if "open_not_found" in status and (names := app_names()):
+                        if "open_not_found" in status and not self.s.target_app and (names := app_names()):
                             # Speech spells app names by ear ("Seamox" for cmux): let the model pick.
                             status += ". Apps on this Mac: " + ", ".join(names)
                         return {"ok": False, "done": done, "error": status}
