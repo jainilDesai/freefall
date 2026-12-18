@@ -421,6 +421,10 @@ class LiveAgent:
         self._answer_task: asyncio.Task | None = None
         self._claim_task: asyncio.Task | None = None
         self._claim_noted = False  # the model was told once about this utterance
+        # A tool that does something was called since the user last spoke, or
+        # they pressed stop. Denied, failed and cut-off calls count too: the
+        # model is never told to try those again.
+        self._tried = False
         self.echo_until = NOT_PLAYING  # until when the mic may still hear the agent's voice
         self._kept: set[str] = set()  # calls the model cancelled that still wait for, or got, the user's answer
         self._voice_ok: set[str] = set()  # the call whose prompt a spoken yes approved, until the user speaks again
@@ -513,6 +517,8 @@ class LiveAgent:
         until they have let go of the session. The calling task is left
         alone: `task stop` is itself a tool and has to finish Session.stop
         and send its reply."""
+        self._drop_claim()
+        self._tried = True  # stopped: never ask the model to act again for these words
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
@@ -703,7 +709,7 @@ class LiveAgent:
                 self.speech_t = now
                 self._drop_answer()
                 self._drop_claim()
-                self._claim_noted = False
+                self._claim_noted = self._tried = False
                 self._last_ran = None
                 self._end_exemptions()
                 self.heard_stop = False
@@ -742,11 +748,7 @@ class LiveAgent:
             self._claim_task = None
 
     def _did_something(self) -> bool:
-        """A tool call is running, or one that does something worked since the user last spoke."""
-        return any(not t.done() for t in self.tasks) or any(
-            c["ok"] and c["done_t"] >= self.speech_t and c["name"] in {"act", "task", "draw", "say"}
-            for c in self.metrics.tool_calls
-        )
+        return self._tried or any(not t.done() for t in self.tasks)
 
     def _check_claim(self, reply: str) -> None:
         """Gemini sometimes says "the volume is up now" and sent no action at all."""
@@ -875,6 +877,8 @@ class LiveAgent:
     async def _tool(self, ev: LiveEvent) -> None:
         t0 = self.s.clock.now()
         self.last_tool_t = t0
+        acts = ev.name in {"act", "task", "draw", "say"}
+        self._tried = self._tried or acts
         handler = {
             "act": self.tool_act,
             "find": self.tool_find,
@@ -905,6 +909,7 @@ class LiveAgent:
             result = {"ok": False, "error": redact(f"{type(exc).__name__}: {exc}")[:200]}
         done = self.s.clock.now()
         self.last_tool_t = done
+        self._tried = self._tried or acts  # a spoken yes cleared it while this call waited
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
