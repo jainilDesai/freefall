@@ -1700,9 +1700,16 @@ def serve_notes(cfg: Config) -> list[str]:
     """Adjust cfg for an unattended brain and say what changed, in plain words."""
     notes = list(cfg.kept_local)  # public #1220, applied by load_config
     if not _vendor_has_key(cfg, cfg.decider):
-        if _key_vendor(cfg.live_provider) == "gemini" and _vendor_has_key(cfg, "gemini-decision"):
-            # Live already sends the screen to Google: check it there too, not
-            # with the offline checker that cannot see the screen.
+        gemini_chosen = "live_provider" in cfg.named or "GEMINI_API_KEY" in os.environ.get(APP_KEYS_ENV, "").split(",")
+        if (
+            not cfg.kept_local
+            and gemini_chosen
+            and _key_vendor(cfg.live_provider) == "gemini"
+            and _vendor_has_key(cfg, "gemini-decision")
+        ):
+            # Live already sends the screen to Google, a company the user chose
+            # (named, or its key saved in the app): check it there too, not with
+            # the offline checker that cannot see the screen. Fails closed otherwise.
             notes.append(f"safety checker {cfg.decider} has no key, using gemini-decision (your Gemini key)")
             cfg.decider = "gemini-decision"
         else:
